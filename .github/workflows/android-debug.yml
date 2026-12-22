@@ -1,7 +1,7 @@
 name: Android Debug APK
 on:
   push:
-    branches: [ main ]
+    branches: [ main, clockstopper-100-depth-layers ]
   workflow_dispatch:
 permissions:
   contents: read
