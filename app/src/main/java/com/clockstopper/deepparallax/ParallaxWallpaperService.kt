@@ -15,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -24,8 +25,12 @@ class ParallaxWallpaperService : WallpaperService() {
     inner class ParallaxEngine : Engine(), SensorEventListener {
         private val prefs by lazy { getSharedPreferences("parallax", Context.MODE_PRIVATE) }
         private val sensorManager by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager }
+        private val rotationVector by lazy { sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) }
         private val accelerometer by lazy { sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rotationMatrix = FloatArray(9)
+        private val orientation = FloatArray(3)
+        private var usingRotationVector = false
         private var visibleNow = false
         private var tiltX = 0f
         private var tiltY = 0f
@@ -35,19 +40,35 @@ class ParallaxWallpaperService : WallpaperService() {
         private var depthBitmap: Bitmap? = null
         private var loadedUri: String? = null
         private var loadedDepthUri: String? = null
-        private val meshColumns = 48
-        private val meshRows = 72
+        // A denser grid gives the continuous depth field enough vertices to bend smoothly.
+        private val meshColumns = 64
+        private val meshRows = 96
         private var lastSensorDrawMs = 0L
 
         override fun onVisibilityChanged(visible: Boolean) {
             visibleNow = visible
             if (visible) {
-                if (prefs.getBoolean("motion_enabled", true)) accelerometer?.let {
-                    sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-                }
+                registerMotionSensor()
                 loadImages()
                 drawFrame()
             } else sensorManager.unregisterListener(this)
+        }
+
+        private fun registerMotionSensor() {
+            if (!prefs.getBoolean("motion_enabled", true)) {
+                sensorManager.unregisterListener(this)
+                return
+            }
+            sensorManager.unregisterListener(this)
+            val preferred = rotationVector
+            usingRotationVector = preferred != null
+            if (preferred != null) {
+                sensorManager.registerListener(this, preferred, SensorManager.SENSOR_DELAY_GAME)
+            } else {
+                accelerometer?.let {
+                    sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                }
+            }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -89,6 +110,13 @@ class ParallaxWallpaperService : WallpaperService() {
             }
         }
 
+        /**
+         * Interprets the grayscale depth map as up to 100 ordered depth planes.
+         * Adjacent plane values are blended with smoothstep interpolation, so the
+         * rendered mesh remains continuous rather than showing hard band boundaries.
+         * This is layered depth sampling on one image surface, not independent
+         * foreground cutouts or true object occlusion.
+         */
         private fun buildDepthMesh(
             image: Bitmap,
             depth: Bitmap,
@@ -99,17 +127,18 @@ class ParallaxWallpaperService : WallpaperService() {
         ): FloatArray {
             val vertices = FloatArray((meshColumns + 1) * (meshRows + 1) * 2)
             var out = 0
-            // Keep depth motion subtle; dx/dy already include the user strength.
-            // Multiplying by strength again made painted regions deform too aggressively.
             val depthScale = 0.30f
+            val layerCount = prefs.getInt("depth_layers", 100).coerceIn(1, 100)
+            val maxLayer = (layerCount - 1).coerceAtLeast(1).toFloat()
+
             for (row in 0..meshRows) {
                 val v = row.toFloat() / meshRows
                 val sy = (v * (depth.height - 1)).toInt().coerceIn(0, depth.height - 1)
                 for (col in 0..meshColumns) {
                     val u = col.toFloat() / meshColumns
                     val sx = (u * (depth.width - 1)).toInt().coerceIn(0, depth.width - 1)
-                    // Average a small neighborhood so sharp brush edges do not create
-                    // abrupt mesh jumps, folds, and tearing during tilt.
+
+                    // 5x5 box filter softens brush edges before mapping them to depth planes.
                     var total = 0f
                     var samples = 0
                     for (oy in -2..2) {
@@ -117,14 +146,28 @@ class ParallaxWallpaperService : WallpaperService() {
                         for (ox in -2..2) {
                             val px = (sx + ox).coerceIn(0, depth.width - 1)
                             val pixel = depth.getPixel(px, py)
-                            total += (Color.red(pixel) * 0.299f + Color.green(pixel) * 0.587f + Color.blue(pixel) * 0.114f) / 255f
+                            total += (Color.red(pixel) * 0.299f +
+                                Color.green(pixel) * 0.587f +
+                                Color.blue(pixel) * 0.114f) / 255f
                             samples++
                         }
                     }
-                    val gray = total / samples
-                    val offset = (gray - 0.5f) * 2f
-                    vertices[out++] = image.width * u + (dx / max(1f, dst.width()) * image.width) * offset * depthScale
-                    vertices[out++] = image.height * v + (dy / max(1f, dst.height()) * image.height) * offset * depthScale
+                    val gray = (total / samples).coerceIn(0f, 1f)
+
+                    // Locate the two neighboring depth planes and blend smoothly between them.
+                    val scaled = gray * maxLayer
+                    val lower = floor(scaled).toInt().coerceIn(0, maxLayer.toInt())
+                    val upper = (lower + 1).coerceAtMost(maxLayer.toInt())
+                    val fraction = (scaled - lower).coerceIn(0f, 1f)
+                    val smoothFraction = fraction * fraction * (3f - 2f * fraction)
+                    val plane = lower + (upper - lower) * smoothFraction
+                    val normalizedDepth = if (layerCount <= 1) gray else plane / maxLayer
+                    val offset = (normalizedDepth - 0.5f) * 2f
+
+                    vertices[out++] = image.width * u +
+                        (dx / max(1f, dst.width()) * image.width) * offset * depthScale
+                    vertices[out++] = image.height * v +
+                        (dy / max(1f, dst.height()) * image.height) * offset * depthScale
                 }
             }
             return vertices
@@ -133,12 +176,23 @@ class ParallaxWallpaperService : WallpaperService() {
         override fun onSensorChanged(event: SensorEvent) {
             if (!visibleNow || !prefs.getBoolean("motion_enabled", true)) return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastSensorDrawMs < 70L) return
+            if (now - lastSensorDrawMs < 40L) return
             lastSensorDrawMs = now
-            tiltX = (event.values[0] / 9.8f).coerceIn(-1f, 1f)
-            tiltY = (event.values[1] / 9.8f).coerceIn(-1f, 1f)
-            smoothX += (tiltX - smoothX) * 0.12f
-            smoothY += (tiltY - smoothY) * 0.12f
+
+            if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                SensorManager.getOrientation(rotationMatrix, orientation)
+                // Rotation-vector pitch/roll are device-orientation aware and less noisy
+                // than treating raw accelerometer readings as pure tilt.
+                tiltX = (orientation[2] / 0.65f).coerceIn(-1f, 1f)
+                tiltY = (orientation[1] / 0.65f).coerceIn(-1f, 1f)
+            } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER && !usingRotationVector) {
+                tiltX = (event.values[0] / 9.8f).coerceIn(-1f, 1f)
+                tiltY = (event.values[1] / 9.8f).coerceIn(-1f, 1f)
+            } else return
+
+            smoothX += (tiltX - smoothX) * 0.16f
+            smoothY += (tiltY - smoothY) * 0.16f
             drawFrame()
         }
 
@@ -175,23 +229,19 @@ class ParallaxWallpaperService : WallpaperService() {
                     return
                 }
 
-                // Fill the entire phone screen: preserve screen width and stretch vertically.
+                // Preserve the established wallpaper framing and screen fit.
                 val scaleX = w / image.width
                 val scaleY = h / image.height
-                val drawW = w
-                val drawH = h
-                val strength = if (prefs.getBoolean("motion_enabled", true)) prefs.getInt("strength", 55).coerceIn(0, 100) / 100f else 0f
+                val strength = if (prefs.getBoolean("motion_enabled", true))
+                    prefs.getInt("strength", 55).coerceIn(0, 100) / 100f else 0f
                 val range = min(w, h) * 0.025f * strength
                 val dx = smoothX * range
                 val dy = -smoothY * range
-                val dst = RectF(0f, 0f, drawW, drawH)
+                val dst = RectF(0f, 0f, w, h)
                 val shifted = RectF(dst.left + dx, dst.top + dy, dst.right + dx, dst.bottom + dy)
 
                 val depth = depthBitmap
                 if (depth != null && !depth.isRecycled && strength > 0f) {
-                    // Draw the image exactly once through the depth mesh. Drawing a
-                    // stationary/plain copy underneath creates doubled edges and makes
-                    // painted depth regions look like they are stuck to the screen.
                     var meshDrawn = false
                     var savedCanvas = false
                     try {
@@ -212,16 +262,12 @@ class ParallaxWallpaperService : WallpaperService() {
                     drawPlain(canvas, image, shifted)
                 }
             } catch (_: Throwable) {
-                // If anything unexpected happens, make one final attempt to show the
-                // normal wallpaper instead of leaving a black surface.
                 try {
                     if (canvas != null) {
                         canvas.drawColor(Color.rgb(8, 12, 24))
                         bitmap?.let { if (!it.isRecycled) {
-                            val drawW = canvas.width.toFloat()
-                            val drawH = canvas.height.toFloat()
-                            drawPlain(canvas, it, RectF(0f, 0f, drawW, drawH))
-                        }}
+                            drawPlain(canvas, it, RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat()))
+                        } }
                     }
                 } catch (_: Throwable) { }
             } finally {
