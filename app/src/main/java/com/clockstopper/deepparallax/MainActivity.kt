@@ -72,6 +72,29 @@ class MainActivity : Activity() {
             })
         },matchWrap())
         root.addView(label("Higher values push near and far depth planes farther apart. Tilt to see the movement.",12f,muted))
+
+        root.addView(label("DEPTH LAYERS  •  UP TO 100 INTERPOLATED PLANES",12f,softRed))
+        val layerValue = label("",12f,white).apply { typeface=Typeface.DEFAULT_BOLD }
+        val layerSlider = SeekBar(this).apply {
+            max=99
+            progress=(prefs.getInt("depth_layers",100).coerceIn(1,100)-1)
+            progressTintList=android.content.res.ColorStateList.valueOf(red)
+            thumbTintList=android.content.res.ColorStateList.valueOf(softRed)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s:SeekBar?,v:Int,from:Boolean) {
+                    val layers=v+1
+                    layerValue.text="$layers / 100 DEPTH PLANES"
+                    prefs.edit().putInt("depth_layers",layers).apply()
+                }
+                override fun onStartTrackingTouch(s:SeekBar?) {}
+                override fun onStopTrackingTouch(s:SeekBar?) {}
+            })
+        }
+        layerValue.text="${layerSlider.progress+1} / 100 DEPTH PLANES"
+        root.addView(layerValue)
+        root.addView(layerSlider,matchWrap())
+        root.addView(label("More planes create finer depth steps. Smooth blending softens transitions between neighboring planes.",12f,muted))
+
         root.addView(button("▶   PREVIEW  /  SET LIVE WALLPAPER") { openWallpaperPreview() },buttonParams())
         scroll.addView(root);setContentView(scroll)
     }
