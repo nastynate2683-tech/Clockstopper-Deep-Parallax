@@ -13,6 +13,7 @@ A clean-room native Android live-wallpaper project, kept separate from April.
 - Native Kotlin Android live-wallpaper service.
 - Choose a wallpaper image through Android's document picker.
 - Optionally choose a matching grayscale depth map (white = near, black = far).
+- Generate a depth map from one photo in the paint screen using the MiDaS Small model (first use downloads an approximately 33 MB model; inference runs locally).
 - A subdivided bitmap mesh uses depth-map luminance to offset vertices as the phone tilts.
 - Accelerometer input is smoothed; motion can be disabled and strength adjusted.
 - If no depth map is selected, the wallpaper falls back to simple image-pan parallax.
@@ -35,3 +36,8 @@ GitHub Actions builds a debug APK on pushes to `main`. Open the latest successfu
 - [ ] Device profiling and low-power tuning
 
 Project code is intended to be MIT-licensed. Third-party models, assets and libraries will be tracked with their own licenses and attribution.
+
+
+## Automatic depth model attribution
+
+Automatic depth generation uses the MiDaS Small v2.1 model distributed by the LiteRT Community under the MIT license. The model is downloaded once to app-private storage from Hugging Face. Input images are processed locally on-device; the app does not upload photos. Model card and preprocessing details: https://huggingface.co/litert-community/MiDaS-small
