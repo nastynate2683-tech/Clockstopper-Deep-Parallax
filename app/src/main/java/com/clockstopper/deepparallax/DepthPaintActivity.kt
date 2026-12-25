@@ -35,9 +35,38 @@ class DepthPaintActivity : Activity() {
         if (imageUri == null) { finish();return }
         paintView = DepthPaintView(this)
         try { paintView.load(Uri.parse(imageUri)) } catch (_:Exception) {}
+        if (!paintView.hasImage()) {
+            Toast.makeText(this,"Could not open that photo. Choose it again from the wallpaper screen.",Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         root.addView(paintView,LinearLayout.LayoutParams(-1,0,1f).apply {
             setMargins(0,dp(4),0,dp(6))
         })
+        val autoDepth = Button(this).apply {
+            text = "✦  GENERATE DEPTH AUTOMATICALLY"
+            isAllCaps = false
+            setOnClickListener {
+                isEnabled = false
+                text = "DOWNLOADING MODEL / ANALYZING PHOTO..."
+                DepthEstimator.generate(this@DepthPaintActivity, Uri.parse(imageUri)) { result ->
+                    isEnabled = true
+                    text = "✦  GENERATE DEPTH AUTOMATICALLY"
+                    result.onSuccess { map ->
+                        paintView.setDepthMap(map)
+                        val file = File(filesDir, "clockstopper-depth-generated-${System.currentTimeMillis()}.png")
+                        val saved = try { java.io.FileOutputStream(file).use { map.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } catch (_: Exception) { false }
+                        if (saved) {
+                            prefs.edit().putString("depth_path", file.absolutePath).remove("depth_uri").apply()
+                            Toast.makeText(this@DepthPaintActivity, "AI depth map generated. You can refine it with the paint tools.", Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(this@DepthPaintActivity, "Depth was generated but could not be saved.", Toast.LENGTH_LONG).show()
+                    }.onFailure { error ->
+                        Toast.makeText(this@DepthPaintActivity, "Depth generation failed: ${error.message ?: error.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        root.addView(autoDepth, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0,dp(2),0,dp(5)) })
         val legend = TextView(this).apply {
             text = "WHITE = NEAR     BLACK = FAR\nGRAY = UNPAINTED"
             textSize = 11f
@@ -68,7 +97,7 @@ class DepthPaintActivity : Activity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val cancel = Button(this).apply { text="CANCEL";isAllCaps=false;setOnClickListener { finish() } }
         val save = Button(this).apply { text="SAVE DEPTH";isAllCaps=false;setOnClickListener {
-            val file = File(filesDir,"clockstopper-depth.png")
+            val file = File(filesDir,"clockstopper-depth-${System.currentTimeMillis()}.png")
             if (paintView.save(file.absolutePath)) {
                 prefs.edit().putString("depth_path",file.absolutePath).remove("depth_uri").apply()
                 Toast.makeText(this@DepthPaintActivity,"Depth map saved and applied.",Toast.LENGTH_LONG).show()

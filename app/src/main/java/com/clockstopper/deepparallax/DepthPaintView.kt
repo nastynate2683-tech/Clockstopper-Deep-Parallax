@@ -48,6 +48,12 @@ class DepthPaintView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setDepthMap(map: Bitmap) {
+        if (depth !== map) depth?.recycle()
+        depth = map
+        invalidate()
+    }
+
     fun setForeground(value: Boolean) {
         foreground = value
         stroke.color = if (value) Color.WHITE else Color.BLACK
