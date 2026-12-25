@@ -35,6 +35,11 @@ class DepthPaintActivity : Activity() {
         if (imageUri == null) { finish();return }
         paintView = DepthPaintView(this)
         try { paintView.load(Uri.parse(imageUri)) } catch (_:Exception) {}
+        if (!paintView.hasImage()) {
+            Toast.makeText(this,"Could not open that photo. Choose it again from the wallpaper screen.",Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         root.addView(paintView,LinearLayout.LayoutParams(-1,0,1f).apply {
             setMargins(0,dp(4),0,dp(6))
         })
