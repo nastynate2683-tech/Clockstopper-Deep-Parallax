@@ -65,12 +65,15 @@ class ParallaxWallpaperService : WallpaperService() {
         private fun decode(uriText: String?): Bitmap? {
             if (uriText.isNullOrBlank()) return null
             return try {
+                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
                 when {
-                    uriText.startsWith("/") -> BitmapFactory.decodeFile(uriText)
-                    uriText.startsWith("file://") -> BitmapFactory.decodeFile(Uri.parse(uriText).path)
-                    else -> contentResolver.openInputStream(Uri.parse(uriText))?.use { BitmapFactory.decodeStream(it) }
+                    uriText.startsWith("/") -> BitmapFactory.decodeFile(uriText, options)
+                    uriText.startsWith("file://") -> BitmapFactory.decodeFile(Uri.parse(uriText).path, options)
+                    else -> contentResolver.openInputStream(Uri.parse(uriText))?.use { BitmapFactory.decodeStream(it, null, options) }
                 }
             } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
                 null
             }
         }
@@ -80,16 +83,18 @@ class ParallaxWallpaperService : WallpaperService() {
             if (imageUri != loadedUri || bitmap == null || bitmap?.isRecycled == true) {
                 bitmap?.recycle()
                 bitmap = decode(imageUri)
-                loadedUri = if (bitmap != null) imageUri else null
+                // Remember failed reads too; otherwise every animation frame retries a bad URI.
+                loadedUri = imageUri
             }
 
             val depthPath = prefs.getString("depth_path", null)
             val depthUri = prefs.getString("depth_uri", null)
             val depthSource = depthPath ?: depthUri
-            if (depthSource != loadedDepthUri || (depthSource != null && depthBitmap == null)) {
+            if (depthSource != loadedDepthUri) {
                 depthBitmap?.recycle()
-                depthBitmap = decode(depthSource)
-                loadedDepthUri = if (depthBitmap != null) depthSource else null
+                // The wallpaper itself is not a depth map. Ignore identical URIs safely.
+                depthBitmap = if (!depthSource.isNullOrBlank() && depthSource != imageUri) decode(depthSource) else null
+                loadedDepthUri = depthSource
                 cacheDepthOffsets(depthBitmap)
             }
         }
@@ -169,7 +174,7 @@ class ParallaxWallpaperService : WallpaperService() {
             val currentDepthPath = prefs.getString("depth_path", null)
             val currentDepthUri = prefs.getString("depth_uri", null)
             val currentDepthSource = currentDepthPath ?: currentDepthUri
-            if (bitmap == null || loadedUri != currentImageUri || loadedDepthUri != currentDepthSource) loadImages()
+            if (loadedUri != currentImageUri || loadedDepthUri != currentDepthSource) loadImages()
 
             var canvas: Canvas? = null
             try {
