@@ -64,7 +64,7 @@ object DepthEstimator {
                 delegate = GpuDelegate()
                 interpreter = Interpreter(model, Interpreter.Options().addDelegate(delegate).setNumThreads(2))
                 interpreter.run(input, output)
-            } catch (gpuError: Exception) {
+            } catch (gpuError: Throwable) {
                 interpreter?.close()
                 interpreter = null
                 delegate?.close()
