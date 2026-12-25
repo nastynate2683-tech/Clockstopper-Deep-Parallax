@@ -63,6 +63,7 @@ object DepthEstimator {
             try {
                 delegate = GpuDelegate()
                 interpreter = Interpreter(model, Interpreter.Options().addDelegate(delegate).setNumThreads(2))
+                validateModelTensors(interpreter)
                 interpreter.run(input, output)
             } catch (gpuError: Throwable) {
                 interpreter?.close()
@@ -70,6 +71,7 @@ object DepthEstimator {
                 delegate?.close()
                 delegate = null
                 interpreter = Interpreter(model, Interpreter.Options().setNumThreads(2).setUseXNNPACK(false))
+                validateModelTensors(interpreter)
                 interpreter.run(input, output)
             }
             val values = output[0]
@@ -96,6 +98,17 @@ object DepthEstimator {
             if (inputBitmap !== working) inputBitmap.recycle()
             if (working !== original) working.recycle()
             original.recycle()
+        }
+    }
+
+    private fun validateModelTensors(interpreter: Interpreter) {
+        val inputShape = interpreter.getInputTensor(0).shape()
+        val outputShape = interpreter.getOutputTensor(0).shape()
+        require(inputShape.contentEquals(intArrayOf(1, INPUT_SIZE, INPUT_SIZE, 3))) {
+            "Unexpected depth model input shape: ${inputShape.contentToString()}"
+        }
+        require(outputShape.contentEquals(intArrayOf(1, INPUT_SIZE, INPUT_SIZE))) {
+            "Unexpected depth model output shape: ${outputShape.contentToString()}"
         }
     }
 
