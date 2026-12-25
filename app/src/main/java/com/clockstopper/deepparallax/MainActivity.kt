@@ -72,6 +72,10 @@ class MainActivity : Activity() {
             })
         },matchWrap())
         root.addView(label("Higher values push near and far depth planes farther apart. Tilt to see the movement.",12f,muted))
+        root.addView(settingSlider("TILT SENSITIVITY", "sensitivity", 0, 150, 100), matchWrap())
+        root.addView(label("Controls how strongly the phone tilt steers the scene.",11f,muted))
+        root.addView(settingSlider("MOTION RESPONSE", "motion_speed", 20, 200, 100), matchWrap())
+        root.addView(label("Higher response follows movement faster; lower response feels smoother.",11f,muted))
         root.addView(button("▶   PREVIEW  /  SET LIVE WALLPAPER") { openWallpaperPreview() },buttonParams())
         scroll.addView(root);setContentView(scroll)
     }
@@ -117,6 +121,30 @@ class MainActivity : Activity() {
     private fun button(text:String,action:()->Unit)=Button(this).apply {
         this.text=text;isAllCaps=false;textSize=11f;maxLines=1;ellipsize=TextUtils.TruncateAt.END;includeFontPadding=false;letterSpacing=.01f;typeface=Typeface.DEFAULT_BOLD;setTextColor(white);background=shape(Color.rgb(67,9,27),red,2,13);setPadding(dp(6),dp(8),dp(6),dp(8));setOnClickListener { action() }
     }
+    private fun settingSlider(title:String,key:String,min:Int,max:Int,default:Int): LinearLayout {
+        val group = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(4),dp(3),dp(4),dp(3)) }
+        val value = TextView(this).apply { text=title;setTextColor(softRed);textSize=12f;gravity=Gravity.CENTER }
+        val bar = SeekBar(this).apply {
+            this.max=max-min
+            progress=(prefs.getInt(key,default).coerceIn(min,max)-min)
+            progressTintList=android.content.res.ColorStateList.valueOf(red)
+            thumbTintList=android.content.res.ColorStateList.valueOf(softRed)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s:SeekBar?,v:Int,from:Boolean) {
+                    val actual=v+min
+                    prefs.edit().putInt(key,actual).apply()
+                    value.text=title+"  •  "+String.format("%.2f",actual/100f)
+                }
+                override fun onStartTrackingTouch(s:SeekBar?) {}
+                override fun onStopTrackingTouch(s:SeekBar?) {}
+            })
+        }
+        value.text=title+"  •  "+String.format("%.2f",(bar.progress+min)/100f)
+        group.addView(value,matchWrap())
+        group.addView(bar,matchWrap())
+        return group
+    }
+
     private fun shape(fill:Int,stroke:Int,width:Int,radius:Int)=GradientDrawable().apply { setColor(fill);cornerRadius=dp(radius).toFloat();setStroke(dp(width),stroke) }
     private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
     private fun matchWrap()=LinearLayout.LayoutParams(-1,-2)
