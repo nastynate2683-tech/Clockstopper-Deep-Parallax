@@ -91,12 +91,12 @@ class DepthPaintView(context: Context) : View(context) {
         depth?.let { map ->
             // Make the depth map unmistakable: untouched mid-gray is translucent,
             // while painted near/far regions are shown strongly over the photograph.
-            val layer = Bitmap.createScaledBitmap(map, src.width, src.height, true)
             val overlay = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = 105
+                alpha = 125
             }
-            canvas.drawBitmap(layer, null, rect, overlay)
-            if (layer !== map) layer.recycle()
+            // Draw the existing map directly into the image bounds. Re-scaling and
+            // recycling a full bitmap on every brush movement caused preview stutter.
+            canvas.drawBitmap(map, null, rect, overlay)
         }
 
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
