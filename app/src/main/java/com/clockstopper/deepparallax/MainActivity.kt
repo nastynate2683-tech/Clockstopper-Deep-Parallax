@@ -53,7 +53,7 @@ class MainActivity : Activity() {
             } else startActivity(Intent(this,DepthPaintActivity::class.java))
         },buttonParams())
         root.addView(button("◈   CHOOSE DEPTH MAP  ·  OPTIONAL") { launchPicker(pickDepth) },buttonParams())
-        root.addView(label("Use a separate grayscale depth map. Automatic AI depth generation is not yet integrated.",11f,muted))
+        root.addView(label("Use a separate grayscale depth map. Automatic AI depth generation is available in Paint Depth.",11f,muted))
         root.addView(button("CLEAR DEPTH MAP") {
             prefs.edit().remove("depth_uri").remove("depth_path").apply()
             Toast.makeText(this,"Depth map cleared",Toast.LENGTH_SHORT).show()
