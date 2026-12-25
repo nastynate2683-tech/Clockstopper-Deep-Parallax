@@ -17,6 +17,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.exp
 
 class ParallaxWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = ParallaxEngine()
@@ -35,9 +36,12 @@ class ParallaxWallpaperService : WallpaperService() {
         private var depthBitmap: Bitmap? = null
         private var loadedUri: String? = null
         private var loadedDepthUri: String? = null
-        private val meshColumns = 48
-        private val meshRows = 72
+        private val meshColumns = 40
+        private val meshRows = 60
+        private val meshVertices = FloatArray((meshColumns + 1) * (meshRows + 1) * 2)
+        private var depthOffsets = FloatArray((meshColumns + 1) * (meshRows + 1))
         private var lastSensorDrawMs = 0L
+        private var lastSensorTimeMs = 0L
 
         override fun onVisibilityChanged(visible: Boolean) {
             visibleNow = visible
@@ -86,59 +90,70 @@ class ParallaxWallpaperService : WallpaperService() {
                 depthBitmap?.recycle()
                 depthBitmap = decode(depthSource)
                 loadedDepthUri = if (depthBitmap != null) depthSource else null
+                cacheDepthOffsets(depthBitmap)
             }
         }
 
-        private fun buildDepthMesh(
-            image: Bitmap,
-            depth: Bitmap,
-            dst: RectF,
-            dx: Float,
-            dy: Float,
-            strength: Float
-        ): FloatArray {
-            val vertices = FloatArray((meshColumns + 1) * (meshRows + 1) * 2)
-            var out = 0
-            // Keep depth motion subtle; dx/dy already include the user strength.
-            // Multiplying by strength again made painted regions deform too aggressively.
-            val depthScale = 0.30f
+        // Sample the depth map once when it changes. The render loop then only moves
+        // cached vertices instead of doing thousands of Bitmap.getPixel calls per frame.
+        private fun cacheDepthOffsets(depth: Bitmap?) {
+            if (depth == null || depth.isRecycled) {
+                depthOffsets.fill(0f)
+                return
+            }
+            var index = 0
             for (row in 0..meshRows) {
-                val v = row.toFloat() / meshRows
-                val sy = (v * (depth.height - 1)).toInt().coerceIn(0, depth.height - 1)
+                val sy = (row.toFloat() / meshRows * (depth.height - 1)).toInt().coerceIn(0, depth.height - 1)
                 for (col in 0..meshColumns) {
-                    val u = col.toFloat() / meshColumns
-                    val sx = (u * (depth.width - 1)).toInt().coerceIn(0, depth.width - 1)
-                    // Average a small neighborhood so sharp brush edges do not create
-                    // abrupt mesh jumps, folds, and tearing during tilt.
+                    val sx = (col.toFloat() / meshColumns * (depth.width - 1)).toInt().coerceIn(0, depth.width - 1)
                     var total = 0f
                     var samples = 0
-                    for (oy in -2..2) {
+                    for (oy in -1..1) for (ox in -1..1) {
+                        val px = (sx + ox).coerceIn(0, depth.width - 1)
                         val py = (sy + oy).coerceIn(0, depth.height - 1)
-                        for (ox in -2..2) {
-                            val px = (sx + ox).coerceIn(0, depth.width - 1)
-                            val pixel = depth.getPixel(px, py)
-                            total += (Color.red(pixel) * 0.299f + Color.green(pixel) * 0.587f + Color.blue(pixel) * 0.114f) / 255f
-                            samples++
-                        }
+                        val pixel = depth.getPixel(px, py)
+                        total += (Color.red(pixel) * 0.299f + Color.green(pixel) * 0.587f + Color.blue(pixel) * 0.114f) / 255f
+                        samples++
                     }
-                    val gray = total / samples
-                    val offset = (gray - 0.5f) * 2f
-                    vertices[out++] = image.width * u + (dx / max(1f, dst.width()) * image.width) * offset * depthScale
-                    vertices[out++] = image.height * v + (dy / max(1f, dst.height()) * image.height) * offset * depthScale
+                    depthOffsets[index++] = ((total / samples) - 0.5f) * 2f
                 }
             }
-            return vertices
+        }
+
+        private fun buildDepthMesh(image: Bitmap, dst: RectF, dx: Float, dy: Float): FloatArray {
+            var out = 0
+            var index = 0
+            val depthScale = 0.30f
+            val motionX = dx / max(1f, dst.width()) * image.width * depthScale
+            val motionY = dy / max(1f, dst.height()) * image.height * depthScale
+            for (row in 0..meshRows) {
+                val v = row.toFloat() / meshRows
+                for (col in 0..meshColumns) {
+                    val u = col.toFloat() / meshColumns
+                    val offset = depthOffsets[index++]
+                    // The 10% overscan keeps displaced outer vertices beyond the visible crop.
+                    meshVertices[out++] = image.width * u + motionX * offset
+                    meshVertices[out++] = image.height * v + motionY * offset
+                }
+            }
+            return meshVertices
         }
 
         override fun onSensorChanged(event: SensorEvent) {
             if (!visibleNow || !prefs.getBoolean("motion_enabled", true)) return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastSensorDrawMs < 70L) return
+            if (now - lastSensorDrawMs < 16L) return
+            val dt = if (lastSensorTimeMs == 0L) 0.02f else ((now - lastSensorTimeMs) / 1000f).coerceIn(0.005f, 0.08f)
+            lastSensorTimeMs = now
             lastSensorDrawMs = now
-            tiltX = (event.values[0] / 9.8f).coerceIn(-1f, 1f)
-            tiltY = (event.values[1] / 9.8f).coerceIn(-1f, 1f)
-            smoothX += (tiltX - smoothX) * 0.12f
-            smoothY += (tiltY - smoothY) * 0.12f
+            val sensitivity = (prefs.getInt("sensitivity", 100) / 100f).coerceIn(0f, 1.5f)
+            val speed = (prefs.getInt("motion_speed", 100) / 100f).coerceIn(0.2f, 2f)
+            tiltX = ((event.values[0] / 9.8f) * sensitivity).coerceIn(-1f, 1f)
+            tiltY = ((event.values[1] / 9.8f) * sensitivity).coerceIn(-1f, 1f)
+            val tau = (0.12f / speed).coerceIn(0.035f, 0.35f)
+            val blend = (1f - exp(-dt / tau)).coerceIn(0f, 1f)
+            smoothX += (tiltX - smoothX) * blend
+            smoothY += (tiltY - smoothY) * blend
             drawFrame()
         }
 
@@ -175,16 +190,19 @@ class ParallaxWallpaperService : WallpaperService() {
                     return
                 }
 
-                // Fill the entire phone screen: preserve screen width and stretch vertically.
-                val scaleX = w / image.width
-                val scaleY = h / image.height
-                val drawW = w
-                val drawH = h
+                // Preserve the source aspect ratio. Fill by cropping, never by stretching.
+                // A little overscan gives the depth mesh room to move without exposing edges.
+                val baseScale = max(w / image.width.toFloat(), h / image.height.toFloat())
+                val scale = baseScale * 1.10f
+                val drawW = image.width * scale
+                val drawH = image.height * scale
                 val strength = if (prefs.getBoolean("motion_enabled", true)) prefs.getInt("strength", 55).coerceIn(0, 100) / 100f else 0f
-                val range = min(w, h) * 0.025f * strength
+                val range = min(w, h) * 0.03f * strength
                 val dx = smoothX * range
                 val dy = -smoothY * range
-                val dst = RectF(0f, 0f, drawW, drawH)
+                val left = (w - drawW) / 2f
+                val top = (h - drawH) / 2f
+                val dst = RectF(left, top, left + drawW, top + drawH)
                 val shifted = RectF(dst.left + dx, dst.top + dy, dst.right + dx, dst.bottom + dy)
 
                 val depth = depthBitmap
@@ -195,11 +213,11 @@ class ParallaxWallpaperService : WallpaperService() {
                     var meshDrawn = false
                     var savedCanvas = false
                     try {
-                        val vertices = buildDepthMesh(image, depth, shifted, dx, dy, strength)
+                        val vertices = buildDepthMesh(image, shifted, dx, dy)
                         canvas.save()
                         savedCanvas = true
                         canvas.translate(shifted.left, shifted.top)
-                        canvas.scale(scaleX, scaleY)
+                        canvas.scale(scale, scale)
                         canvas.drawBitmapMesh(image, meshColumns, meshRows, vertices, 0, null, 0, paint)
                         canvas.restore()
                         savedCanvas = false
