@@ -54,7 +54,7 @@ class DepthPaintActivity : Activity() {
                     text = "✦  GENERATE DEPTH AUTOMATICALLY"
                     result.onSuccess { map ->
                         paintView.setDepthMap(map)
-                        val file = File(filesDir, "clockstopper-depth.png")
+                        val file = File(filesDir, "clockstopper-depth-generated-${System.currentTimeMillis()}.png")
                         val saved = try { java.io.FileOutputStream(file).use { map.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } catch (_: Exception) { false }
                         if (saved) {
                             prefs.edit().putString("depth_path", file.absolutePath).remove("depth_uri").apply()
@@ -97,7 +97,7 @@ class DepthPaintActivity : Activity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val cancel = Button(this).apply { text="CANCEL";isAllCaps=false;setOnClickListener { finish() } }
         val save = Button(this).apply { text="SAVE DEPTH";isAllCaps=false;setOnClickListener {
-            val file = File(filesDir,"clockstopper-depth.png")
+            val file = File(filesDir,"clockstopper-depth-${System.currentTimeMillis()}.png")
             if (paintView.save(file.absolutePath)) {
                 prefs.edit().putString("depth_path",file.absolutePath).remove("depth_uri").apply()
                 Toast.makeText(this@DepthPaintActivity,"Depth map saved and applied.",Toast.LENGTH_LONG).show()
