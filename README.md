@@ -41,3 +41,10 @@ Project code is intended to be MIT-licensed. Third-party models, assets and libr
 ## Automatic depth model attribution
 
 Automatic depth generation uses the MiDaS Small v2.1 model distributed by the LiteRT Community under the MIT license. The model is downloaded once to app-private storage from Hugging Face. Input images are processed locally on-device; the app does not upload photos. Model card and preprocessing details: https://huggingface.co/litert-community/MiDaS-small
+
+
+## Current renderer scope and validation notes
+
+The current renderer still displaces a single bitmap mesh using sampled depth values. It does not yet create independent object cutouts, reconstruct occluded background pixels, or provide true per-object occlusion. Automatic MiDaS depth inference validates the expected 1x256x256x3 input and 1x256x256 output tensor shapes before running. The model card reports the classic TFLite GPU delegate path on Pixel 8a; XNNPACK declines this fp16 graph, so the app's non-XNNPACK CPU fallback is a compatibility fallback only and is not claimed to be performant on low-end phones. Device-specific inference must be measured on the target Moto before enabling it by default.
+
+Object segmentation research: MediaPipe Image Segmenter supports category/confidence masks for selected semantic classes, while Interactive Segmenter can isolate a user-selected object from positive/negative strokes. These are different from automatic instance segmentation of every object in a photograph; the product UI should make that distinction clear.
