@@ -53,6 +53,7 @@ class MainActivity : Activity() {
             } else startActivity(Intent(this,DepthPaintActivity::class.java))
         },buttonParams())
         root.addView(button("◈   CHOOSE DEPTH MAP  ·  OPTIONAL") { launchPicker(pickDepth) },buttonParams())
+        root.addView(label("Use a separate grayscale depth map. Automatic AI depth generation is not yet integrated.",11f,muted))
         root.addView(button("CLEAR DEPTH MAP") {
             prefs.edit().remove("depth_uri").remove("depth_path").apply()
             Toast.makeText(this,"Depth map cleared",Toast.LENGTH_SHORT).show()
@@ -113,6 +114,11 @@ class MainActivity : Activity() {
             prefs.edit().putString("image_uri",uri.toString()).remove("depth_path").remove("depth_uri").apply()
             imagePreview.setImageURI(uri);previewLabel.text="WALLPAPER PREVIEW  •  FULL IMAGE FIT"
         } else {
+            val imageUri = prefs.getString("image_uri", null)
+            if (uri.toString() == imageUri) {
+                Toast.makeText(this,"That is the wallpaper photo, not a depth map. Leave depth empty for now.",Toast.LENGTH_LONG).show()
+                return
+            }
             prefs.edit().putString("depth_uri",uri.toString()).remove("depth_path").apply()
             Toast.makeText(this,"Depth map selected",Toast.LENGTH_SHORT).show()
         }
