@@ -84,7 +84,7 @@ class ParallaxWallpaperService : WallpaperService() {
         }
 
         private fun loadImages() {
-            val imageUri = prefs.getString("image_uri", null)
+            val imageUri = prefs.getString("image_path", null) ?: prefs.getString("image_uri", null)
             if (imageUri != loadedUri || bitmap == null || bitmap?.isRecycled == true) {
                 bitmap?.recycle()
                 bitmap = decode(imageUri)
@@ -204,7 +204,7 @@ class ParallaxWallpaperService : WallpaperService() {
 
         private fun drawFrame() {
             if (!visibleNow) return
-            val currentImageUri = prefs.getString("image_uri", null)
+            val currentImageUri = prefs.getString("image_path", null) ?: prefs.getString("image_uri", null)
             val currentDepthPath = prefs.getString("depth_path", null)
             val currentDepthUri = prefs.getString("depth_uri", null)
             val currentDepthSource = currentDepthPath ?: currentDepthUri
