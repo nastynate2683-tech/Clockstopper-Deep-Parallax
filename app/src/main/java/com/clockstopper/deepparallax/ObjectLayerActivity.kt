@@ -301,7 +301,14 @@ class ObjectLayerActivity : Activity() {
                     previewOverlay?.recycle()
                     previewOverlay = review
                     preview.setImageBitmap(review)
-                    Toast.makeText(this, "Object layer saved. Return to the main screen and preview the wallpaper.", Toast.LENGTH_LONG).show()
+                    // A completed cutout becomes its own layer. Clear its prompts so
+                    // the next build can select a different object without duplicating this one.
+                    positiveStrokes.clear()
+                    negativeStrokes.clear()
+                    undoHistory.clear()
+                    redoHistory.clear()
+                    activeStroke = null
+                    Toast.makeText(this, "Object layer saved. Draw another object to add another layer, or return to preview.", Toast.LENGTH_LONG).show()
                 }
                 background.recycle(); combined.recycle(); mask.recycle(); layer.recycle()
             } catch (e: Exception) {
