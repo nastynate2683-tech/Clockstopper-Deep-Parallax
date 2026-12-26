@@ -10,6 +10,7 @@ import android.net.Uri
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import android.os.SystemClock
+import android.util.Log
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -21,7 +22,12 @@ import kotlin.math.min
 import kotlin.math.exp
 
 class ParallaxWallpaperService : WallpaperService() {
-    override fun onCreateEngine(): Engine = ParallaxEngine()
+    companion object { private const val TAG = "ClockstopperWallpaper" }
+
+    override fun onCreateEngine(): Engine {
+        Log.i(TAG, "onCreateEngine")
+        return ParallaxEngine()
+    }
 
     inner class ParallaxEngine : Engine(), SensorEventListener {
         private val prefs by lazy { getSharedPreferences("parallax", Context.MODE_PRIVATE) }
@@ -48,7 +54,17 @@ class ParallaxWallpaperService : WallpaperService() {
         private var lastSensorDrawMs = 0L
         private var lastSensorTimeMs = 0L
 
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
+            Log.i(TAG, "surface created")
+            if (visibleNow) {
+                loadImages()
+                drawFrame()
+            }
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
+            Log.i(TAG, "visibility changed: $visible")
             visibleNow = visible
             if (visible) {
                 if (prefs.getBoolean("motion_enabled", true)) accelerometer?.let {
@@ -61,6 +77,7 @@ class ParallaxWallpaperService : WallpaperService() {
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            Log.i(TAG, "surface changed: " + width + "x" + height)
             if (visibleNow) {
                 loadImages()
                 drawFrame()
@@ -76,9 +93,11 @@ class ParallaxWallpaperService : WallpaperService() {
                     uriText.startsWith("file://") -> BitmapFactory.decodeFile(Uri.parse(uriText).path, options)
                     else -> contentResolver.openInputStream(Uri.parse(uriText))?.use { BitmapFactory.decodeStream(it, null, options) }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e(TAG, "Image decode failed (" + uriText.substringBefore(':') + ")", e)
                 null
-            } catch (_: OutOfMemoryError) {
+            } catch (e: OutOfMemoryError) {
+                Log.e(TAG, "Image decode ran out of memory", e)
                 null
             }
         }
@@ -90,6 +109,7 @@ class ParallaxWallpaperService : WallpaperService() {
                 bitmap = decode(imageUri)
                 // Remember failed reads too; otherwise every animation frame retries a bad URI.
                 loadedUri = imageUri
+                Log.i(TAG, "source image load: " + if (bitmap == null) "FAILED" else "OK")
             }
 
             val depthPath = prefs.getString("depth_path", null)
@@ -301,7 +321,8 @@ class ParallaxWallpaperService : WallpaperService() {
                     drawPlain(canvas, image, shifted)
                 }
                 }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.e(TAG, "drawFrame failed", e)
                 // If anything unexpected happens, make one final attempt to show the
                 // normal wallpaper instead of leaving a black surface.
                 try {
@@ -322,6 +343,7 @@ class ParallaxWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            Log.i(TAG, "engine destroyed")
             visibleNow = false
             sensorManager.unregisterListener(this)
             bitmap?.recycle()
