@@ -59,6 +59,10 @@ class MainActivity : Activity() {
         },buttonParams())
         root.addView(button("◈   CHOOSE DEPTH MAP  ·  OPTIONAL") { launchPicker(pickDepth) },buttonParams())
         root.addView(label("Use a separate grayscale depth map. Automatic AI depth generation is available in Paint Depth.",11f,muted))
+        root.addView(button("CLEAR OBJECT LAYERS") {
+            prefs.edit().remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
+            Toast.makeText(this,"Object layers cleared",Toast.LENGTH_SHORT).show()
+        },buttonParams(true))
         root.addView(button("CLEAR DEPTH MAP") {
             prefs.edit().remove("depth_uri").remove("depth_path").apply()
             Toast.makeText(this,"Depth map cleared",Toast.LENGTH_SHORT).show()
@@ -116,7 +120,7 @@ class MainActivity : Activity() {
         val uri=data?.data ?: return
         try { contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_:SecurityException) {}
         if(requestCode==pickImage) {
-            prefs.edit().putString("image_uri",uri.toString()).remove("depth_path").remove("depth_uri").apply()
+            prefs.edit().putString("image_uri",uri.toString()).remove("depth_path").remove("depth_uri").remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
             imagePreview.setImageURI(uri);previewLabel.text="WALLPAPER PREVIEW  •  FULL IMAGE FIT"
         } else {
             val imageUri = prefs.getString("image_uri", null)
