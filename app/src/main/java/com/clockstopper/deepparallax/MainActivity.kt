@@ -59,6 +59,11 @@ class MainActivity : Activity() {
         },buttonParams())
         root.addView(button("◈   CHOOSE DEPTH MAP  ·  OPTIONAL") { launchPicker(pickDepth) },buttonParams())
         root.addView(label("Use a separate grayscale depth map. Automatic AI depth generation is available in Paint Depth.",11f,muted))
+        root.addView(button("◈   MANAGE 3D OBJECT LAYERS") {
+            val layers = prefs.getStringSet("layer_paths", emptySet()) ?: emptySet()
+            if (layers.isEmpty()) Toast.makeText(this,"Create an object layer first.",Toast.LENGTH_SHORT).show()
+            else startActivity(Intent(this,LayerManagerActivity::class.java))
+        },buttonParams())
         root.addView(button("CLEAR OBJECT LAYERS") {
             prefs.edit().remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
             Toast.makeText(this,"Object layers cleared",Toast.LENGTH_SHORT).show()
