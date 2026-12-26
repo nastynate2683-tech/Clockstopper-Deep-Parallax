@@ -31,7 +31,9 @@ GitHub Actions builds a debug APK on pushes to `main`. Open the latest successfu
 - [x] Tilt enable/disable and strength setting
 - [x] Optional depth-map import
 - [x] Depth-driven mesh displacement prototype
-- [ ] Separate foreground/midground/background layers with occlusion
+- [x] User-guided transparent object cutouts and independently offset object layers (initial implementation)
+- [x] Background plate reconstruction using local diffusion-style hole filling (quality requires visual testing)
+- [ ] Depth-aware object ordering, robust inpainting and device profiling
 - [ ] Glass fragments, refraction and restrained particles
 - [ ] Device profiling and low-power tuning
 
@@ -48,3 +50,15 @@ Automatic depth generation uses the MiDaS Small v2.1 model distributed by the Li
 The current renderer still displaces a single bitmap mesh using sampled depth values. It does not yet create independent object cutouts, reconstruct occluded background pixels, or provide true per-object occlusion. Automatic MiDaS depth inference validates the expected 1x256x256x3 input and 1x256x256 output tensor shapes before running. The model card reports the classic TFLite GPU delegate path on Pixel 8a; XNNPACK declines this fp16 graph, so the app's non-XNNPACK CPU fallback is a compatibility fallback only and is not claimed to be performant on low-end phones. Device-specific inference must be measured on the target Moto before enabling it by default.
 
 Object segmentation research: MediaPipe Image Segmenter supports category/confidence masks for selected semantic classes, while Interactive Segmenter can isolate a user-selected object from positive/negative strokes. These are different from automatic instance segmentation of every object in a photograph; the product UI should make that distinction clear.
+
+
+## Interactive object layers (development branch)
+
+The development branch adds a user-guided object cutout flow using Google's MediaPipe Interactive Segmenter / MagicTouch. Users tap positive points inside an object and optional negative points in the background; the app creates a transparent PNG layer and rebuilds a background plate from the combined object masks. Additional objects can be added as separate transparent layers. The live wallpaper draws the reconstructed plate and each cutout with different tilt multipliers while preserving the existing three controls.
+
+The MagicTouch task model is downloaded on first use to app-private storage and SHA-256 verified. Segmentation runs locally; the image is not uploaded. The background reconstruction is a lightweight diffusion-style fill, not professional semantic inpainting, so large removed objects or complex textures may show smearing. The feature is a development build and has not yet been validated on the Moto G Play 2026. The older single-image renderer remains as the fallback when no object layers exist.
+
+Model source and documentation:
+- MediaPipe Interactive Segmenter: https://developers.google.com/edge/mediapipe/solutions/vision/interactive_segmenter
+- MagicTouch model bundle: https://huggingface.co/litert-community/MediaPipe-InteractiveSegmenter-MagicTouch
+- Model license: Apache License 2.0.
