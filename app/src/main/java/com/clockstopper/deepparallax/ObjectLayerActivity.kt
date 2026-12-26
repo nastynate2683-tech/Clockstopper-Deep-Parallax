@@ -45,8 +45,10 @@ class ObjectLayerActivity : Activity() {
     private lateinit var positiveButton: Button
     private var source: Bitmap? = null
     private var positive = true
-    private val positivePoints = mutableListOf<Pair<Float, Float>>()
-    private val negativePoints = mutableListOf<Pair<Float, Float>>()
+    private val positiveStrokes = mutableListOf<List<Pair<Float, Float>>>()
+    private val negativeStrokes = mutableListOf<List<Pair<Float, Float>>>()
+    private var activeStroke: MutableList<Pair<Float, Float>>? = null
+    private var activePositive = true
     private val modelUrl = "https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task"
     private val modelSha256 = "38431bc66b883404e8397f74c3579404315b9b52b04a46c6346fe906a7309b03"
 
@@ -81,12 +83,29 @@ class ObjectLayerActivity : Activity() {
         }
         preview.setImageBitmap(source)
         preview.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                val point = toImagePoint(event.x, event.y) ?: return@setOnTouchListener true
-                if (positive) positivePoints.add(point) else negativePoints.add(point)
-                status.text = (if (positive) "OBJECT POINTS: " else "EXCLUDE POINTS: ") +
-                    (if (positive) positivePoints.size else negativePoints.size) +
-                    "  •  Add more points, then BUILD LAYER"
+            val point = toImagePoint(event.x, event.y)
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePositive = positive
+                    activeStroke = mutableListOf<Pair<Float, Float>>().also { if (point != null) it.add(point) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val stroke = activeStroke
+                    if (stroke != null && point != null) {
+                        val last = stroke.lastOrNull()
+                        if (last == null || kotlin.math.abs(last.first - point.first) + kotlin.math.abs(last.second - point.second) > 0.004f) stroke.add(point)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val stroke = activeStroke
+                    if (stroke != null && point != null && (stroke.lastOrNull() != point)) stroke.add(point)
+                    if (!stroke.isNullOrEmpty()) {
+                        if (activePositive) positiveStrokes.add(stroke.toList()) else negativeStrokes.add(stroke.toList())
+                    }
+                    activeStroke = null
+                    refreshMode()
+                }
+                MotionEvent.ACTION_CANCEL -> activeStroke = null
             }
             true
         }
@@ -105,7 +124,7 @@ class ObjectLayerActivity : Activity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val reset = Button(this).apply {
             text = "RESET POINTS"; isAllCaps = false
-            setOnClickListener { positivePoints.clear(); negativePoints.clear(); refreshMode() }
+            setOnClickListener { positiveStrokes.clear(); negativeStrokes.clear(); activeStroke = null; refreshMode() }
         }
         val build = Button(this).apply {
             text = "BUILD OBJECT LAYER"; isAllCaps = false
@@ -115,7 +134,7 @@ class ObjectLayerActivity : Activity() {
         actions.addView(build, LinearLayout.LayoutParams(0, dp(52), 1f))
         root.addView(actions)
         val note = TextView(this).apply {
-            text = "Positive taps select the object. Background taps refine its edges. Add another object later to build another independent layer."
+            text = "Draw over the object to select it. Switch to MARK BACKGROUND and draw over mistakes, then build the layer. Repeat for other objects."
             setTextColor(Color.LTGRAY); textSize = 11f; gravity = Gravity.CENTER
         }
         root.addView(note, LinearLayout.LayoutParams(-1, -2))
@@ -124,7 +143,7 @@ class ObjectLayerActivity : Activity() {
 
     private fun refreshMode() {
         positiveButton.text = if (positive) "✓ OBJECT POINTS" else "ADD OBJECT POINTS"
-        status.text = "OBJECT: ${positivePoints.size}  •  EXCLUDE: ${negativePoints.size}"
+        status.text = "OBJECT STROKES: ${positiveStrokes.size}  •  EXCLUDE STROKES: ${negativeStrokes.size}"
     }
 
     private fun toImagePoint(x: Float, y: Float): Pair<Float, Float>? {
@@ -142,7 +161,7 @@ class ObjectLayerActivity : Activity() {
 
     private fun buildLayer(button: Button) {
         val image = source ?: return
-        if (positivePoints.isEmpty()) {
+        if (positiveStrokes.isEmpty()) {
             Toast.makeText(this, "Tap at least one point inside the object first.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -157,15 +176,16 @@ class ObjectLayerActivity : Activity() {
                 val mpImage = BitmapImageBuilder(image).build()
                 segmenter.setImage(mpImage)
                 val strokes = mutableListOf<Stroke>()
-                fun addPoints(points: List<Pair<Float, Float>>, mode: Stroke.BrushMode) {
-                    points.forEach { (x, y) ->
-                        strokes.add(Stroke.builder().setBrushMode(mode)
-                            .setPoints(listOf(NormalizedKeypoint.create(x, y)))
-                            .setCompleted(true).build())
+                fun addStrokes(paths: List<List<Pair<Float, Float>>>, mode: Stroke.BrushMode) {
+                    paths.forEach { path ->
+                        val points = path.map { (x, y) -> NormalizedKeypoint.create(x, y) }
+                        if (points.isNotEmpty()) strokes.add(
+                            Stroke.builder().setBrushMode(mode).setPoints(points).setCompleted(true).build()
+                        )
                     }
                 }
-                addPoints(positivePoints, Stroke.BrushMode.POSITIVE)
-                addPoints(negativePoints, Stroke.BrushMode.NEGATIVE)
+                addStrokes(positiveStrokes, Stroke.BrushMode.POSITIVE)
+                addStrokes(negativeStrokes, Stroke.BrushMode.NEGATIVE)
                 val maskImage = segmenter.segment(strokes)
                 mpImage.close()
                 val floatBuffer = ByteBufferExtractor.extract(maskImage).asFloatBuffer()
@@ -182,15 +202,26 @@ class ObjectLayerActivity : Activity() {
                     val mx = (x.toFloat() / image.width * maskWidth).toInt().coerceIn(0, maskWidth - 1)
                     val my = (y.toFloat() / image.height * maskHeight).toInt().coerceIn(0, maskHeight - 1)
                     val p = confidence[my * maskWidth + mx].coerceIn(0f, 1f)
-                    val alpha = (p * 255f).toInt()
+                    // Smooth confidence cutoff keeps uncertain edge pixels translucent.
+                    val t = ((p - 0.22f) / 0.58f).coerceIn(0f, 1f)
+                    val alpha = (t * t * (3f - 2f * t) * 255f).toInt()
                     pixels[y * image.width + x] = Color.argb(alpha, 255, 255, 255)
                 }
-                mask.setPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+                // One small neighborhood pass feathers jagged mask edges.
+                val softened = pixels.copyOf()
+                for (y in 1 until image.height - 1) for (x in 1 until image.width - 1) {
+                    val i = y * image.width + x
+                    var total = 0
+                    for (oy in -1..1) for (ox in -1..1) total += Color.alpha(pixels[(y + oy) * image.width + x + ox])
+                    val a = (Color.alpha(pixels[i]) * 2 + total / 9) / 3
+                    softened[i] = Color.argb(a, 255, 255, 255)
+                }
+                mask.setPixels(softened, 0, image.width, 0, 0, image.width, image.height)
                 val layer = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
                 val srcPixels = IntArray(image.width * image.height)
                 image.getPixels(srcPixels, 0, image.width, 0, 0, image.width, image.height)
                 for (i in srcPixels.indices) {
-                    val a = Color.alpha(mask.getPixel(i % image.width, i / image.width))
+                    val a = Color.alpha(softened[i])
                     srcPixels[i] = (srcPixels[i] and 0x00ffffff) or (a shl 24)
                 }
                 layer.setPixels(srcPixels, 0, image.width, 0, 0, image.width, image.height)
