@@ -11,6 +11,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.view.WindowInsets
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -74,7 +76,21 @@ class MainActivity : Activity() {
         }
         root.addView(motion,matchWrap())
 
-        scroll.addView(root);setContentView(scroll)
+        scroll.addView(root)
+        // Android 15+ enforces edge-to-edge for targetSdk 35. Add the real system-bar
+        // insets to the scroll content so the last control clears three-button nav.
+        scroll.setOnApplyWindowInsetsListener { _, insets ->
+            val bars = if (Build.VERSION.SDK_INT >= 30) {
+                val systemBars = insets.getInsets(WindowInsets.Type.systemBars())
+                systemBars.top to systemBars.bottom
+            } else {
+                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+            }
+            root.setPadding(dp(18), dp(20) + bars.first, dp(18), dp(24) + bars.second)
+            insets
+        }
+        setContentView(scroll)
+        scroll.requestApplyInsets()
         refreshStatus()
     }
 
