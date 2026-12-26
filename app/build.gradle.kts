@@ -9,8 +9,15 @@ android {
         applicationId = "com.clockstopper.deepparallax"
         minSdk = 27
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+    buildTypes {
+        getByName("debug") {
+            // Keep the experimental build installable beside the existing stable app.
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
