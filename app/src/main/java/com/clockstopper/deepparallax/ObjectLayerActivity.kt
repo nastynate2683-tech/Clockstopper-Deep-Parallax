@@ -314,7 +314,13 @@ class ObjectLayerActivity : Activity() {
         val pixels = IntArray(size); original.getPixels(pixels, 0, w, 0, 0, w, h)
         val alpha = IntArray(size) { Color.alpha(mask.getPixel(it % w, it / w)) }
         val known = BooleanArray(size)
-        val current = pixels.copyOf()
+        var current = pixels.copyOf()
+        var minX = w; var minY = h; var maxX = 0; var maxY = 0
+        for (i in 0 until size) if (alpha[i] >= 80) {
+            val x = i % w; val y = i / w
+            minX = min(minX, x); minY = min(minY, y)
+            maxX = max(maxX, x); maxY = max(maxY, y)
+        }
         // Multi-source flood fill: every unmasked pixel seeds the fill. Each masked
         // pixel is visited once, avoiding hundreds of full-image passes on phones.
         val queue = IntArray(size)
@@ -331,20 +337,30 @@ class ObjectLayerActivity : Activity() {
             if (i >= w && !known[i - w]) { current[i - w] = current[i]; known[i - w] = true; queue[tail++] = i - w }
             if (i < size - w && !known[i + w]) { current[i + w] = current[i]; known[i + w] = true; queue[tail++] = i + w }
         }
-        // A couple of local smoothing passes soften the flood-fill seams.
-        repeat(2) {
-            val next = current.copyOf()
-            for (y in 1 until h - 1) for (x in 1 until w - 1) {
-                val i = y * w + x
-                if (alpha[i] < 80) continue
-                var a = 0; var r = 0; var g = 0; var b = 0
-                for (oy in -1..1) for (ox in -1..1) {
-                    val c = current[(y + oy) * w + x + ox]
-                    a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c)
+        // Relax colors inside the removed-object region so the initial nearest-edge
+        // fill carries broad gradients inward instead of leaving flat color bands.
+        if (tail > 0 && minX <= maxX && minY <= maxY) {
+            var next = current.copyOf()
+            repeat(12) {
+                for (y in minY..maxY) for (x in minX..maxX) {
+                    val i = y * w + x
+                    if (alpha[i] < 80) continue
+                    var aa = 0; var rr = 0; var gg = 0; var bb = 0; var weight = 0
+                    for (oy in -1..1) for (ox in -1..1) {
+                        if (ox == 0 && oy == 0) continue
+                        val nx = (x + ox).coerceIn(0, w - 1)
+                        val ny = (y + oy).coerceIn(0, h - 1)
+                        val c = current[ny * w + nx]
+                        val wt = if (ox == 0 || oy == 0) 2 else 1
+                        aa += Color.alpha(c) * wt; rr += Color.red(c) * wt
+                        gg += Color.green(c) * wt; bb += Color.blue(c) * wt; weight += wt
+                    }
+                    next[i] = Color.argb(aa / weight, rr / weight, gg / weight, bb / weight)
                 }
-                next[i] = Color.argb(a / 9, r / 9, g / 9, b / 9)
+                val swap = current
+                current = next
+                next = swap
             }
-            for (i in current.indices) current[i] = next[i]
         }
         for (i in current.indices) if (alpha[i] in 1..180) {
             val blend = (alpha[i] / 255f).coerceIn(0f, 1f)
