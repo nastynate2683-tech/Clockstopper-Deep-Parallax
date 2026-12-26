@@ -47,6 +47,10 @@ class ObjectLayerActivity : Activity() {
     private var positive = true
     private val positiveStrokes = mutableListOf<List<Pair<Float, Float>>>()
     private val negativeStrokes = mutableListOf<List<Pair<Float, Float>>>()
+    private data class Mark(val positive: Boolean, val points: List<Pair<Float, Float>>)
+    private val undoHistory = mutableListOf<Mark>()
+    private val redoHistory = mutableListOf<Mark>()
+    private var previewOverlay: Bitmap? = null
     private var activeStroke: MutableList<Pair<Float, Float>>? = null
     private var activePositive = true
     private val modelUrl = "https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task"
@@ -100,7 +104,10 @@ class ObjectLayerActivity : Activity() {
                     val stroke = activeStroke
                     if (stroke != null && point != null && (stroke.lastOrNull() != point)) stroke.add(point)
                     if (!stroke.isNullOrEmpty()) {
-                        if (activePositive) positiveStrokes.add(stroke.toList()) else negativeStrokes.add(stroke.toList())
+                        val mark = Mark(activePositive, stroke.toList())
+                        if (activePositive) positiveStrokes.add(mark.points) else negativeStrokes.add(mark.points)
+                        undoHistory.add(mark)
+                        redoHistory.clear()
                     }
                     activeStroke = null
                     refreshMode()
@@ -121,10 +128,25 @@ class ObjectLayerActivity : Activity() {
         modes.addView(positiveButton, LinearLayout.LayoutParams(0, dp(48), 1f))
         modes.addView(negativeButton, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(modes)
+        val historyActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val undo = Button(this).apply {
+            text = "UNDO"; isAllCaps = false
+            setOnClickListener { undoMark() }
+        }
+        val redo = Button(this).apply {
+            text = "REDO"; isAllCaps = false
+            setOnClickListener { redoMark() }
+        }
+        historyActions.addView(undo, LinearLayout.LayoutParams(0, dp(44), 1f))
+        historyActions.addView(redo, LinearLayout.LayoutParams(0, dp(44), 1f))
+        root.addView(historyActions)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val reset = Button(this).apply {
             text = "RESET POINTS"; isAllCaps = false
-            setOnClickListener { positiveStrokes.clear(); negativeStrokes.clear(); activeStroke = null; refreshMode() }
+            setOnClickListener {
+                positiveStrokes.clear(); negativeStrokes.clear(); undoHistory.clear(); redoHistory.clear()
+                activeStroke = null; preview.setImageBitmap(source); refreshMode()
+            }
         }
         val build = Button(this).apply {
             text = "BUILD OBJECT LAYER"; isAllCaps = false
@@ -139,6 +161,21 @@ class ObjectLayerActivity : Activity() {
         }
         root.addView(note, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
+    }
+
+    private fun undoMark() {
+        val mark = undoHistory.removeLastOrNull() ?: return
+        if (mark.positive) positiveStrokes.removeAt(positiveStrokes.lastIndex)
+        else negativeStrokes.removeAt(negativeStrokes.lastIndex)
+        redoHistory.add(mark)
+        refreshMode()
+    }
+
+    private fun redoMark() {
+        val mark = redoHistory.removeLastOrNull() ?: return
+        if (mark.positive) positiveStrokes.add(mark.points) else negativeStrokes.add(mark.points)
+        undoHistory.add(mark)
+        refreshMode()
     }
 
     private fun refreshMode() {
@@ -220,6 +257,21 @@ class ObjectLayerActivity : Activity() {
                 val layer = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
                 val srcPixels = IntArray(image.width * image.height)
                 image.getPixels(srcPixels, 0, image.width, 0, 0, image.width, image.height)
+                val reviewPixels = srcPixels.copyOf()
+                for (i in reviewPixels.indices) {
+                    val a = Color.alpha(softened[i])
+                    if (a > 20) {
+                        val blend = (a / 255f * 0.42f).coerceIn(0f, 0.42f)
+                        val c = reviewPixels[i]
+                        reviewPixels[i] = Color.rgb(
+                            (Color.red(c) * (1f - blend) + 255f * blend).toInt(),
+                            (Color.green(c) * (1f - blend) + 35f * blend).toInt(),
+                            (Color.blue(c) * (1f - blend) + 75f * blend).toInt()
+                        )
+                    }
+                }
+                val review = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+                review.setPixels(reviewPixels, 0, image.width, 0, 0, image.width, image.height)
                 for (i in srcPixels.indices) {
                     val a = Color.alpha(softened[i])
                     srcPixels[i] = (srcPixels[i] and 0x00ffffff) or (a shl 24)
@@ -246,6 +298,9 @@ class ObjectLayerActivity : Activity() {
                 runOnUiThread {
                     button.isEnabled = true
                     status.text = "LAYER CREATED • ${existingLayers.size} OBJECT(S) • BACKGROUND REBUILT"
+                    previewOverlay?.recycle()
+                    previewOverlay = review
+                    preview.setImageBitmap(review)
                     Toast.makeText(this, "Object layer saved. Return to the main screen and preview the wallpaper.", Toast.LENGTH_LONG).show()
                 }
                 background.recycle(); combined.recycle(); mask.recycle(); layer.recycle()
@@ -394,6 +449,7 @@ class ObjectLayerActivity : Activity() {
     override fun onDestroy() {
         worker.shutdownNow()
         source?.recycle()
+        previewOverlay?.recycle()
         super.onDestroy()
     }
 }
