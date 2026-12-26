@@ -1,0 +1,340 @@
+package com.clockstopper.deepparallax
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.net.Uri
+import android.os.Bundle
+import android.view.Gravity
+import android.view.MotionEvent
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.ByteBufferExtractor
+import com.google.mediapipe.tasks.components.containers.NormalizedKeypoint
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenter
+import com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenterOptions
+import com.google.mediapipe.tasks.vision.interactivesegmenter.Stroke
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Lets the user tap one or more points on an object, optionally mark background
+ * points, and creates a transparent object layer plus a reconstructed background.
+ * All inference runs on-device; the photo is never uploaded.
+ */
+class ObjectLayerActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("parallax", MODE_PRIVATE) }
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var preview: ImageView
+    private lateinit var status: TextView
+    private lateinit var positiveButton: Button
+    private var source: Bitmap? = null
+    private var positive = true
+    private val positivePoints = mutableListOf<Pair<Float, Float>>()
+    private val negativePoints = mutableListOf<Pair<Float, Float>>()
+    private val modelUrl = "https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task"
+    private val modelSha256 = "38431bc66b883404e8397f74c3579404315b9b52b04a46c6346fe906a7309b03"
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val imageUri = prefs.getString("image_uri", null)
+        if (imageUri.isNullOrBlank()) { finish(); return }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setBackgroundColor(Color.rgb(8, 7, 11))
+        }
+        status = TextView(this).apply {
+            text = "TAP THE OBJECT YOU WANT TO LIFT INTO 3D"
+            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        root.addView(status, LinearLayout.LayoutParams(-1, -2))
+        preview = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        root.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+        try {
+            contentResolver.openInputStream(Uri.parse(imageUri))?.use { stream ->
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                val decoded = BitmapFactory.decodeStream(stream, null, opts)
+                source = decoded?.let { scaleForPhone(it, 1600) }
+                if (source !== decoded) decoded?.recycle()
+            }
+        } catch (_: Exception) { source = null }
+        if (source == null) {
+            Toast.makeText(this, "Could not open the wallpaper photo.", Toast.LENGTH_LONG).show()
+            finish(); return
+        }
+        preview.setImageBitmap(source)
+        preview.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_UP) {
+                val point = toImagePoint(event.x, event.y) ?: return@setOnTouchListener true
+                if (positive) positivePoints.add(point) else negativePoints.add(point)
+                status.text = (if (positive) "OBJECT POINTS: " else "EXCLUDE POINTS: ") +
+                    (if (positive) positivePoints.size else negativePoints.size) +
+                    "  •  Add more points, then BUILD LAYER"
+            }
+            true
+        }
+        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        positiveButton = Button(this).apply {
+            text = "ADD OBJECT POINTS"; isAllCaps = false
+            setOnClickListener { positive = true; refreshMode() }
+        }
+        val negativeButton = Button(this).apply {
+            text = "MARK BACKGROUND"; isAllCaps = false
+            setOnClickListener { positive = false; refreshMode() }
+        }
+        modes.addView(positiveButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        modes.addView(negativeButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        root.addView(modes)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val reset = Button(this).apply {
+            text = "RESET POINTS"; isAllCaps = false
+            setOnClickListener { positivePoints.clear(); negativePoints.clear(); refreshMode() }
+        }
+        val build = Button(this).apply {
+            text = "BUILD OBJECT LAYER"; isAllCaps = false
+            setOnClickListener { buildLayer(this) }
+        }
+        actions.addView(reset, LinearLayout.LayoutParams(0, dp(52), 1f))
+        actions.addView(build, LinearLayout.LayoutParams(0, dp(52), 1f))
+        root.addView(actions)
+        val note = TextView(this).apply {
+            text = "Positive taps select the object. Background taps refine its edges. Add another object later to build another independent layer."
+            setTextColor(Color.LTGRAY); textSize = 11f; gravity = Gravity.CENTER
+        }
+        root.addView(note, LinearLayout.LayoutParams(-1, -2))
+        setContentView(root)
+    }
+
+    private fun refreshMode() {
+        positiveButton.text = if (positive) "✓ OBJECT POINTS" else "ADD OBJECT POINTS"
+        status.text = "OBJECT: ${positivePoints.size}  •  EXCLUDE: ${negativePoints.size}"
+    }
+
+    private fun toImagePoint(x: Float, y: Float): Pair<Float, Float>? {
+        val image = source ?: return null
+        val vw = preview.width.toFloat(); val vh = preview.height.toFloat()
+        val scale = min(vw / image.width, vh / image.height)
+        if (scale <= 0f) return null
+        val left = (vw - image.width * scale) / 2f
+        val top = (vh - image.height * scale) / 2f
+        val ix = (x - left) / (image.width * scale)
+        val iy = (y - top) / (image.height * scale)
+        if (ix !in 0f..1f || iy !in 0f..1f) return null
+        return ix to iy
+    }
+
+    private fun buildLayer(button: Button) {
+        val image = source ?: return
+        if (positivePoints.isEmpty()) {
+            Toast.makeText(this, "Tap at least one point inside the object first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        button.isEnabled = false
+        status.text = "PREPARING ON-DEVICE OBJECT SEGMENTER..."
+        worker.execute {
+            try {
+                val model = ensureModel()
+                val base = BaseOptions.builder().setModelAssetPath(model.absolutePath).build()
+                val options = InteractiveSegmenterOptions.builder().setBaseOptions(base).build()
+                val segmenter = InteractiveSegmenter.createFromOptions(this, options)
+                val mpImage = BitmapImageBuilder(image).build()
+                segmenter.setImage(mpImage)
+                val strokes = mutableListOf<Stroke>()
+                fun addPoints(points: List<Pair<Float, Float>>, mode: Stroke.BrushMode) {
+                    points.forEach { (x, y) ->
+                        strokes.add(Stroke.builder().setBrushMode(mode)
+                            .setPoints(listOf(NormalizedKeypoint.create(x, y)))
+                            .setCompleted(true).build())
+                    }
+                }
+                addPoints(positivePoints, Stroke.BrushMode.POSITIVE)
+                addPoints(negativePoints, Stroke.BrushMode.NEGATIVE)
+                val maskImage = segmenter.segment(strokes)
+                val floatBuffer = ByteBufferExtractor.extract(maskImage).asFloatBuffer()
+                val maskWidth = maskImage.width
+                val maskHeight = maskImage.height
+                val confidence = FloatArray(maskWidth * maskHeight)
+                floatBuffer.rewind()
+                floatBuffer.get(confidence, 0, min(confidence.size, floatBuffer.remaining()))
+                maskImage.close()
+                segmenter.close()
+                val mask = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+                val pixels = IntArray(image.width * image.height)
+                for (y in 0 until image.height) for (x in 0 until image.width) {
+                    val mx = (x.toFloat() / image.width * maskWidth).toInt().coerceIn(0, maskWidth - 1)
+                    val my = (y.toFloat() / image.height * maskHeight).toInt().coerceIn(0, maskHeight - 1)
+                    val p = confidence[my * maskWidth + mx].coerceIn(0f, 1f)
+                    val alpha = (p * 255f).toInt()
+                    pixels[y * image.width + x] = Color.argb(alpha, 255, 255, 255)
+                }
+                mask.setPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+                val layer = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+                val srcPixels = IntArray(image.width * image.height)
+                image.getPixels(srcPixels, 0, image.width, 0, 0, image.width, image.height)
+                for (i in srcPixels.indices) {
+                    val a = Color.alpha(mask.getPixel(i % image.width, i / image.width))
+                    srcPixels[i] = (srcPixels[i] and 0x00ffffff) or (a shl 24)
+                }
+                layer.setPixels(srcPixels, 0, image.width, 0, 0, image.width, image.height)
+
+                val layerDir = File(filesDir, "parallax_layers").apply { mkdirs() }
+                val stamp = System.currentTimeMillis()
+                val layerFile = File(layerDir, "object_$stamp.png")
+                val maskFile = File(layerDir, "mask_$stamp.png")
+                savePng(layer, layerFile); savePng(mask, maskFile)
+                val existingLayers = prefs.getStringSet("layer_paths", emptySet())?.toMutableSet() ?: mutableSetOf()
+                existingLayers.add(layerFile.absolutePath)
+                val existingMasks = prefs.getStringSet("layer_mask_paths", emptySet())?.toMutableSet() ?: mutableSetOf()
+                existingMasks.add(maskFile.absolutePath)
+                val combined = combineMasks(image.width, image.height, existingMasks)
+                val background = reconstructBackground(image, combined)
+                val backgroundFile = File(layerDir, "background_$stamp.png")
+                savePng(background, backgroundFile)
+                prefs.edit().putStringSet("layer_paths", existingLayers)
+                    .putStringSet("layer_mask_paths", existingMasks)
+                    .putString("layer_background_path", backgroundFile.absolutePath)
+                    .apply()
+                runOnUiThread {
+                    button.isEnabled = true
+                    status.text = "LAYER CREATED • ${existingLayers.size} OBJECT(S) • BACKGROUND REBUILT"
+                    Toast.makeText(this, "Object layer saved. Return to the main screen and preview the wallpaper.", Toast.LENGTH_LONG).show()
+                }
+                background.recycle(); combined.recycle(); mask.recycle(); layer.recycle()
+            } catch (e: Exception) {
+                runOnUiThread {
+                    button.isEnabled = true
+                    status.text = "LAYER FAILED: ${e.message ?: e.javaClass.simpleName}"
+                    Toast.makeText(this, status.text, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun ensureModel(): File {
+        val file = File(filesDir, "interactive_segmentation.task")
+        if (file.exists() && sha256(file) == modelSha256) return file
+        file.delete()
+        val connection = (URL(modelUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20000; readTimeout = 90000; instanceFollowRedirects = true
+        }
+        try {
+            connection.inputStream.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
+        } finally { connection.disconnect() }
+        if (sha256(file) != modelSha256) {
+            file.delete()
+            throw IllegalStateException("Model download verification failed. Try again on a stronger connection.")
+        }
+        return file
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) { val n = input.read(buffer); if (n <= 0) break; digest.update(buffer, 0, n) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun combineMasks(width: Int, height: Int, paths: Set<String>): Bitmap {
+        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val combined = IntArray(width * height)
+        paths.forEach { path ->
+            val file = File(path)
+            if (file.exists()) {
+                val b = BitmapFactory.decodeFile(path)
+                if (b != null) {
+                    val scaled = if (b.width == width && b.height == height) b else Bitmap.createScaledBitmap(b, width, height, true)
+                    val p = IntArray(width * height)
+                    scaled.getPixels(p, 0, width, 0, 0, width, height)
+                    for (i in combined.indices) if (Color.alpha(p[i]) > Color.alpha(combined[i])) combined[i] = p[i]
+                    if (scaled !== b) scaled.recycle()
+                    b.recycle()
+                }
+            }
+        }
+        out.setPixels(combined, 0, width, 0, 0, width, height)
+        return out
+    }
+
+    // Diffusion-style hole filling: masked pixels are progressively filled from
+    // neighboring known pixels. It is intentionally conservative and avoids
+    // leaving a second copy of the lifted object in the background plate.
+    private fun reconstructBackground(original: Bitmap, mask: Bitmap): Bitmap {
+        val w = original.width; val h = original.height
+        val pixels = IntArray(w * h); original.getPixels(pixels, 0, w, 0, 0, w, h)
+        val alpha = IntArray(w * h) { Color.alpha(mask.getPixel(it % w, it / w)) }
+        var known = BooleanArray(w * h) { alpha[it] < 80 }
+        var current = pixels.copyOf()
+        repeat(48) {
+            val next = current.copyOf()
+            val nextKnown = known.copyOf()
+            var changed = false
+            for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                val i = y * w + x
+                if (known[i] || alpha[i] < 80) continue
+                var a = 0; var r = 0; var g = 0; var b = 0; var n = 0
+                val neighbors = intArrayOf(i - 1, i + 1, i - w, i + w)
+                for (j in neighbors) if (known[j]) {
+                    val c = current[j]; a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
+                }
+                if (n > 0) {
+                    next[i] = Color.argb(a / n, r / n, g / n, b / n)
+                    nextKnown[i] = true; changed = true
+                }
+            }
+            current = next; known = nextKnown
+            if (!changed) return@repeat
+        }
+        for (i in current.indices) if (alpha[i] in 1..180) {
+            val blend = (alpha[i] / 255f).coerceIn(0f, 1f)
+            current[i] = blendColor(pixels[i], current[i], blend)
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+            it.setPixels(current, 0, w, 0, 0, w, h)
+        }
+    }
+
+    private fun blendColor(a: Int, b: Int, t: Float) = Color.argb(
+        255,
+        (Color.red(a) * (1f - t) + Color.red(b) * t).toInt(),
+        (Color.green(a) * (1f - t) + Color.green(b) * t).toInt(),
+        (Color.blue(a) * (1f - t) + Color.blue(b) * t).toInt()
+    )
+
+    private fun savePng(bitmap: Bitmap, file: File) {
+        FileOutputStream(file).use { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IllegalStateException("PNG save failed") }
+    }
+
+    private fun scaleForPhone(bitmap: Bitmap, maxSide: Int): Bitmap {
+        val largest = max(bitmap.width, bitmap.height)
+        if (largest <= maxSide) return bitmap
+        val scale = maxSide.toFloat() / largest
+        return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        source?.recycle()
+        super.onDestroy()
+    }
+}
