@@ -24,4 +24,5 @@ android {
 dependencies {
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26.1")
 }
