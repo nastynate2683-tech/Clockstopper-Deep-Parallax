@@ -367,7 +367,9 @@ class ObjectLayerActivity : Activity() {
     private fun reconstructBackground(original: Bitmap, mask: Bitmap): Bitmap {
         val w = original.width; val h = original.height; val size = w * h
         val pixels = IntArray(size); original.getPixels(pixels, 0, w, 0, 0, w, h)
-        val alpha = IntArray(size) { Color.alpha(mask.getPixel(it % w, it / w)) }
+        val maskPixels = IntArray(size)
+        mask.getPixels(maskPixels, 0, w, 0, 0, w, h)
+        val alpha = IntArray(size) { Color.alpha(maskPixels[it]) }
         val known = BooleanArray(size)
         var current = pixels.copyOf()
         var minX = w; var minY = h; var maxX = 0; var maxY = 0
