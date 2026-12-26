@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -20,7 +21,6 @@ import java.io.FileOutputStream
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("parallax", MODE_PRIVATE) }
     private val pickImage = 41
-    private val pickDepth = 42
     private val bg = Color.rgb(8,7,11)
     private val panel = Color.rgb(18,12,19)
     private val red = Color.rgb(255,35,74)
@@ -31,8 +31,6 @@ class MainActivity : Activity() {
     private lateinit var previewLabel: TextView
     private lateinit var make3dButton: Button
     private lateinit var statusLabel: TextView
-    private lateinit var advancedPanel: LinearLayout
-    private lateinit var advancedToggle: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,43 +73,6 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _,v->prefs.edit().putBoolean("motion_enabled",v).apply() }
         }
         root.addView(motion,matchWrap())
-
-        advancedToggle=button("⚙   ADVANCED TOOLS  ＋") { toggleAdvanced() }
-        root.addView(advancedToggle,buttonParams(true))
-        advancedPanel=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL
-            visibility=View.GONE
-            setPadding(dp(8),dp(8),dp(8),dp(8))
-            background=shape(Color.rgb(12,10,15),Color.rgb(75,35,49),1,14)
-        }
-        advancedPanel.addView(label("OPTIONAL MANUAL CONTROLS",11f,softRed))
-        advancedPanel.addView(button("CHOOSE AN EXISTING DEPTH MAP") { launchPicker(pickDepth) },buttonParams())
-        advancedPanel.addView(button("MANUALLY PAINT DEPTH") {
-            if (prefs.getString("image_uri",null)==null) toast("Choose a photo first.")
-            else startActivity(Intent(this,DepthPaintActivity::class.java))
-        },buttonParams())
-        advancedPanel.addView(button("SELECT / CUT OUT OBJECTS") {
-            if (prefs.getString("image_uri",null)==null) toast("Choose a photo first.")
-            else startActivity(Intent(this,ObjectLayerActivity::class.java))
-        },buttonParams())
-        advancedPanel.addView(button("MANAGE OBJECT LAYERS") {
-            val layers=prefs.getStringSet("layer_paths",emptySet()) ?: emptySet()
-            if(layers.isEmpty()) toast("No object layers have been created.")
-            else startActivity(Intent(this,LayerManagerActivity::class.java))
-        },buttonParams())
-        advancedPanel.addView(button("SAVE / LOAD SCENE PROJECTS") {
-            startActivity(Intent(this,ProjectManagerActivity::class.java))
-        },buttonParams())
-        advancedPanel.addView(button("CLEAR OBJECT LAYERS") {
-            prefs.edit().remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
-            toast("Object layers cleared.")
-        },buttonParams(true))
-        advancedPanel.addView(button("CLEAR DEPTH MAP") {
-            prefs.edit().remove("depth_uri").remove("depth_path").apply()
-            refreshStatus()
-            toast("Depth map cleared.")
-        },buttonParams(true))
-        root.addView(advancedPanel,matchWrap())
 
         scroll.addView(root);setContentView(scroll)
         refreshStatus()
@@ -167,17 +128,16 @@ class MainActivity : Activity() {
     }
 
     private fun restorePreview() {
-        val saved=prefs.getString("image_uri",null) ?: return
-        try {
-            imagePreview.setImageURI(Uri.parse(saved))
-            previewLabel.text="YOUR SELECTED PHOTO"
-        } catch (_:Exception) { previewLabel.text="PHOTO PREVIEW UNAVAILABLE  •  CHOOSE AGAIN" }
-    }
-
-    private fun toggleAdvanced() {
-        val show=advancedPanel.visibility!=View.VISIBLE
-        advancedPanel.visibility=if(show) View.VISIBLE else View.GONE
-        advancedToggle.text=if(show) "⚙   ADVANCED TOOLS  −" else "⚙   ADVANCED TOOLS  ＋"
+        val path=prefs.getString("image_path",null)
+        if(!path.isNullOrBlank()) {
+            val bitmap=BitmapFactory.decodeFile(path)
+            if(bitmap!=null) {
+                imagePreview.setImageBitmap(bitmap)
+                previewLabel.text="YOUR SELECTED PHOTO"
+                return
+            }
+        }
+        previewLabel.text="YOUR PHOTO WILL APPEAR HERE"
     }
 
     private fun openWallpaperPreview() {
@@ -203,24 +163,31 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated by Android, retained for compatibility")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if(resultCode!=RESULT_OK || (requestCode!=pickImage && requestCode!=pickDepth)) return
+        if(resultCode!=RESULT_OK || requestCode!=pickImage) return
         val uri=data?.data ?: return
-        try { contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_:SecurityException) {}
-        if(requestCode==pickImage) {
-            prefs.edit().putString("image_uri",uri.toString()).remove("depth_path").remove("depth_uri")
-                .remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
-            imagePreview.setImageURI(uri)
-            previewLabel.text="YOUR SELECTED PHOTO"
-            refreshStatus()
-        } else {
-            val imageUri=prefs.getString("image_uri",null)
-            if(uri.toString()==imageUri) {
-                toast("Choose a separate grayscale depth image, not the same photo.")
+        try {
+            contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_:SecurityException) {}
+        try {
+            val imageFile=File(filesDir,"clockstopper-photo-${System.currentTimeMillis()}.jpg")
+            val copied=contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(imageFile).use { output -> input.copyTo(output) }
+                true
+            } ?: false
+            if(!copied || !imageFile.exists() || imageFile.length()==0L) {
+                toast("Could not prepare that photo. Please choose another.")
                 return
             }
-            prefs.edit().putString("depth_uri",uri.toString()).remove("depth_path").apply()
-            statusLabel.text="Existing depth map selected. Open preview to apply."
-            toast("Depth map selected.")
+            val old=prefs.getString("image_path",null)
+            prefs.edit().putString("image_uri",uri.toString()).putString("image_path",imageFile.absolutePath)
+                .remove("depth_path").remove("depth_uri")
+                .remove("layer_paths").remove("layer_mask_paths").remove("layer_background_path").apply()
+            if(!old.isNullOrBlank() && old!=imageFile.absolutePath) File(old).delete()
+            imagePreview.setImageBitmap(BitmapFactory.decodeFile(imageFile.absolutePath))
+            previewLabel.text="YOUR SELECTED PHOTO"
+            refreshStatus()
+        } catch(e:Exception) {
+            toast("Photo could not be prepared: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
