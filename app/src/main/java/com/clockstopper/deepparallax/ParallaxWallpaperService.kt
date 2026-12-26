@@ -36,6 +36,7 @@ class ParallaxWallpaperService : WallpaperService() {
         private var depthBitmap: Bitmap? = null
         private var layerBackground: Bitmap? = null
         private var layerBitmaps: List<Bitmap> = emptyList()
+        private var layerPaths: List<String> = emptyList()
         private var loadedLayerSignature: String? = null
         private var loadedUri: String? = null
         private var loadedDepthUri: String? = null
@@ -104,7 +105,10 @@ class ParallaxWallpaperService : WallpaperService() {
         }
 
         private fun loadLayerImages() {
-            val paths = (prefs.getStringSet("layer_paths", emptySet()) ?: emptySet()).toList().sorted()
+            val available = (prefs.getStringSet("layer_paths", emptySet()) ?: emptySet()).toSet()
+            val savedOrder = prefs.getString("layer_order", "").orEmpty().split("|")
+                .filter { it.isNotBlank() && available.contains(it) }
+            val paths = savedOrder.distinct() + available.filterNot { savedOrder.contains(it) }.sorted()
             val backgroundPath = prefs.getString("layer_background_path", null)
             val signature = (listOf(backgroundPath ?: "") + paths).joinToString("|")
             if (signature == loadedLayerSignature) return
@@ -114,10 +118,12 @@ class ParallaxWallpaperService : WallpaperService() {
             layerBackground = null
             loadedLayerSignature = signature
             if (backgroundPath != null) layerBackground = decode(backgroundPath)
-            layerBitmaps = paths.mapNotNull { decode(it) }
+            layerPaths = paths.filter { java.io.File(it).exists() }
+            layerBitmaps = layerPaths.mapNotNull { decode(it) }
             if (layerBackground == null || layerBitmaps.isEmpty()) {
                 layerBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 layerBitmaps = emptyList()
+                layerPaths = emptyList()
                 layerBackground?.let { if (!it.isRecycled) it.recycle() }
                 layerBackground = null
             }
@@ -241,9 +247,14 @@ class ParallaxWallpaperService : WallpaperService() {
                         dst.left + dx * bgShift, dst.top + dy * bgShift,
                         dst.right + dx * bgShift, dst.bottom + dy * bgShift
                     ))
-                    layerBitmaps.forEachIndexed { index, layer ->
+                    // Stored order is front-to-back; paint back-to-front so foreground
+                    // objects naturally cover objects behind them.
+                    for (index in layerBitmaps.indices.reversed()) {
+                        val layer = layerBitmaps[index]
                         if (!layer.isRecycled) {
-                            val parallax = 1.05f + index * 0.16f
+                            val path = layerPaths.getOrNull(index).orEmpty()
+                            val individual = (prefs.getInt("layer_motion_${path.hashCode()}", 100) / 100f).coerceIn(0.25f, 2.2f)
+                            val parallax = individual * (1.05f + index * 0.08f)
                             val layerDx = dx * parallax
                             val layerDy = dy * parallax
                             drawPlain(canvas, layer, RectF(
@@ -309,6 +320,7 @@ class ParallaxWallpaperService : WallpaperService() {
             depthBitmap = null
             layerBackground = null
             layerBitmaps = emptyList()
+            layerPaths = emptyList()
             super.onDestroy()
         }
     }
