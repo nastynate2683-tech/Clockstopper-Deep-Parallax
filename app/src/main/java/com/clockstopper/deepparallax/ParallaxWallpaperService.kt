@@ -34,6 +34,9 @@ class ParallaxWallpaperService : WallpaperService() {
         private var smoothY = 0f
         private var bitmap: Bitmap? = null
         private var depthBitmap: Bitmap? = null
+        private var layerBackground: Bitmap? = null
+        private var layerBitmaps: List<Bitmap> = emptyList()
+        private var loadedLayerSignature: String? = null
         private var loadedUri: String? = null
         private var loadedDepthUri: String? = null
         private val meshColumns = 40
@@ -96,6 +99,27 @@ class ParallaxWallpaperService : WallpaperService() {
                 depthBitmap = if (!depthSource.isNullOrBlank() && depthSource != imageUri) decode(depthSource) else null
                 loadedDepthUri = depthSource
                 cacheDepthOffsets(depthBitmap)
+            }
+            loadLayerImages()
+        }
+
+        private fun loadLayerImages() {
+            val paths = (prefs.getStringSet("layer_paths", emptySet()) ?: emptySet()).toList().sorted()
+            val backgroundPath = prefs.getString("layer_background_path", null)
+            val signature = (listOf(backgroundPath ?: "") + paths).joinToString("|")
+            if (signature == loadedLayerSignature) return
+            layerBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+            layerBackground?.let { if (!it.isRecycled) it.recycle() }
+            layerBitmaps = emptyList()
+            layerBackground = null
+            loadedLayerSignature = signature
+            if (backgroundPath != null) layerBackground = decode(backgroundPath)
+            layerBitmaps = paths.mapNotNull { decode(it) }
+            if (layerBackground == null || layerBitmaps.isEmpty()) {
+                layerBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                layerBitmaps = emptyList()
+                layerBackground?.let { if (!it.isRecycled) it.recycle() }
+                layerBackground = null
             }
         }
 
@@ -175,6 +199,7 @@ class ParallaxWallpaperService : WallpaperService() {
             val currentDepthUri = prefs.getString("depth_uri", null)
             val currentDepthSource = currentDepthPath ?: currentDepthUri
             if (loadedUri != currentImageUri || loadedDepthUri != currentDepthSource) loadImages()
+            loadLayerImages()
 
             var canvas: Canvas? = null
             try {
@@ -195,12 +220,12 @@ class ParallaxWallpaperService : WallpaperService() {
                     return
                 }
 
-                // Preserve the source aspect ratio. Fill by cropping, never by stretching.
-                // A little overscan gives the depth mesh room to move without exposing edges.
-                val baseScale = max(w / image.width.toFloat(), h / image.height.toFloat())
-                val scale = baseScale * 1.10f
-                val drawW = image.width * scale
-                val drawH = image.height * scale
+                // Reconstructed background is the base plate when transparent layers exist.
+                val baseImage = layerBackground?.takeIf { layerBitmaps.isNotEmpty() } ?: image
+                val baseScale = max(w / baseImage.width.toFloat(), h / baseImage.height.toFloat())
+                val scale = baseScale * 1.16f
+                val drawW = baseImage.width * scale
+                val drawH = baseImage.height * scale
                 val strength = if (prefs.getBoolean("motion_enabled", true)) prefs.getInt("strength", 55).coerceIn(0, 100) / 100f else 0f
                 val range = min(w, h) * 0.03f * strength
                 val dx = smoothX * range
@@ -210,6 +235,24 @@ class ParallaxWallpaperService : WallpaperService() {
                 val dst = RectF(left, top, left + drawW, top + drawH)
                 val shifted = RectF(dst.left + dx, dst.top + dy, dst.right + dx, dst.bottom + dy)
 
+                if (layerBackground != null && layerBitmaps.isNotEmpty()) {
+                    val bgShift = 0.18f
+                    drawPlain(canvas, layerBackground!!, RectF(
+                        dst.left + dx * bgShift, dst.top + dy * bgShift,
+                        dst.right + dx * bgShift, dst.bottom + dy * bgShift
+                    ))
+                    layerBitmaps.forEachIndexed { index, layer ->
+                        if (!layer.isRecycled) {
+                            val parallax = 1.05f + index * 0.16f
+                            val layerDx = dx * parallax
+                            val layerDy = dy * parallax
+                            drawPlain(canvas, layer, RectF(
+                                dst.left + layerDx, dst.top + layerDy,
+                                dst.right + layerDx, dst.bottom + layerDy
+                            ))
+                        }
+                    }
+                } else {
                 val depth = depthBitmap
                 if (depth != null && !depth.isRecycled && strength > 0f) {
                     // Draw the image exactly once through the depth mesh. Drawing a
@@ -233,6 +276,7 @@ class ParallaxWallpaperService : WallpaperService() {
                     if (!meshDrawn) drawPlain(canvas, image, shifted)
                 } else {
                     drawPlain(canvas, image, shifted)
+                }
                 }
             } catch (_: Throwable) {
                 // If anything unexpected happens, make one final attempt to show the
@@ -259,8 +303,12 @@ class ParallaxWallpaperService : WallpaperService() {
             sensorManager.unregisterListener(this)
             bitmap?.recycle()
             depthBitmap?.recycle()
+            layerBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+            layerBackground?.recycle()
             bitmap = null
             depthBitmap = null
+            layerBackground = null
+            layerBitmaps = emptyList()
             super.onDestroy()
         }
     }
