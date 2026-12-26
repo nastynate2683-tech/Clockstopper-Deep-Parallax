@@ -62,3 +62,16 @@ Model source and documentation:
 - MediaPipe Interactive Segmenter: https://developers.google.com/edge/mediapipe/solutions/vision/interactive_segmenter
 - MagicTouch model bundle: https://huggingface.co/litert-community/MediaPipe-InteractiveSegmenter-MagicTouch
 - Model license: Apache License 2.0.
+
+
+## Current development branch: independent object parallax
+
+The development branch now includes:
+- Brush-style positive and negative point strokes for interactive object segmentation, with undo/redo and a colored cutout review overlay.
+- Soft confidence-mask edges and a lightweight local background reconstruction pass. This is not semantic generative inpainting; complex or large removed objects can still leave visible smearing.
+- Multiple saved transparent object layers, front-to-back ordering, and a per-object movement-distance control.
+- A reconstructed background plate, independent gyro travel for each object plane, and a small tilt-linked perspective scale.
+- Named scene snapshots stored locally on the device, including image/depth references, layer order, layer movement, and the existing three global controls.
+- The original single-image depth mesh remains the fallback when no object-layer project is active.
+
+This is still a layered 2.5D parallax renderer, not a full polygonal 3D reconstruction. The branch has passed cloud compilation for earlier revisions; the latest combined feature build and on-device performance, model download, mask quality, and Moto G Play 2026 compatibility still require validation.
