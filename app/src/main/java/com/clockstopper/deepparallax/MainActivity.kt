@@ -47,6 +47,11 @@ class MainActivity : Activity() {
         }
         root.addView(imagePreview,LinearLayout.LayoutParams(-1,dp(440)).apply { setMargins(0,dp(4),0,dp(8)) })
         restorePreview()
+        root.addView(button("✦   AI CUT OUT OBJECT / CREATE 3D LAYER") {
+            if (prefs.getString("image_uri",null)==null) {
+                Toast.makeText(this,"Choose a wallpaper image first.",Toast.LENGTH_SHORT).show()
+            } else startActivity(Intent(this,ObjectLayerActivity::class.java))
+        },buttonParams())
         root.addView(button("✎   PAINT DEPTH ON YOUR IMAGE") {
             if (prefs.getString("image_uri",null)==null) {
                 Toast.makeText(this,"Choose a wallpaper image first.",Toast.LENGTH_SHORT).show()
