@@ -118,8 +118,11 @@ class ParallaxWallpaperService : WallpaperService() {
             layerBackground = null
             loadedLayerSignature = signature
             if (backgroundPath != null) layerBackground = decode(backgroundPath)
-            layerPaths = paths.filter { java.io.File(it).exists() }
-            layerBitmaps = layerPaths.mapNotNull { decode(it) }
+            val decodedLayers = paths.filter { java.io.File(it).exists() }.mapNotNull { path ->
+                decode(path)?.let { path to it }
+            }
+            layerPaths = decodedLayers.map { it.first }
+            layerBitmaps = decodedLayers.map { it.second }
             if (layerBackground == null || layerBitmaps.isEmpty()) {
                 layerBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 layerBitmaps = emptyList()
