@@ -11,6 +11,11 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "0.2.0"
+        ndk {
+            // The target Moto G Play 2026 is ARM64; omit unused emulator/32-bit
+            // native libraries from this phone-focused test APK.
+            abiFilters += "arm64-v8a"
+        }
     }
     buildTypes {
         getByName("debug") {
