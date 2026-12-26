@@ -71,7 +71,7 @@ class ObjectLayerActivity : Activity() {
             contentResolver.openInputStream(Uri.parse(imageUri))?.use { stream ->
                 val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
                 val decoded = BitmapFactory.decodeStream(stream, null, opts)
-                source = decoded?.let { scaleForPhone(it, 1600) }
+                source = decoded?.let { scaleForPhone(it, 1200) }
                 if (source !== decoded) decoded?.recycle()
             }
         } catch (_: Exception) { source = null }
@@ -167,6 +167,7 @@ class ObjectLayerActivity : Activity() {
                 addPoints(positivePoints, Stroke.BrushMode.POSITIVE)
                 addPoints(negativePoints, Stroke.BrushMode.NEGATIVE)
                 val maskImage = segmenter.segment(strokes)
+                mpImage.close()
                 val floatBuffer = ByteBufferExtractor.extract(maskImage).asFloatBuffer()
                 val maskWidth = maskImage.width
                 val maskHeight = maskImage.height
@@ -283,7 +284,7 @@ class ObjectLayerActivity : Activity() {
         val alpha = IntArray(w * h) { Color.alpha(mask.getPixel(it % w, it / w)) }
         var known = BooleanArray(w * h) { alpha[it] < 80 }
         var current = pixels.copyOf()
-        repeat(48) {
+        for (pass in 0 until max(w, h)) {
             val next = current.copyOf()
             val nextKnown = known.copyOf()
             var changed = false
@@ -291,17 +292,21 @@ class ObjectLayerActivity : Activity() {
                 val i = y * w + x
                 if (known[i] || alpha[i] < 80) continue
                 var a = 0; var r = 0; var g = 0; var b = 0; var n = 0
-                val neighbors = intArrayOf(i - 1, i + 1, i - w, i + w)
-                for (j in neighbors) if (known[j]) {
-                    val c = current[j]; a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
-                }
+                var c = current[i - 1]
+                if (known[i - 1]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
+                c = current[i + 1]
+                if (known[i + 1]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
+                c = current[i - w]
+                if (known[i - w]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
+                c = current[i + w]
+                if (known[i + w]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
                 if (n > 0) {
                     next[i] = Color.argb(a / n, r / n, g / n, b / n)
                     nextKnown[i] = true; changed = true
                 }
             }
             current = next; known = nextKnown
-            if (!changed) return@repeat
+            if (!changed) break
         }
         for (i in current.indices) if (alpha[i] in 1..180) {
             val blend = (alpha[i] / 255f).coerceIn(0f, 1f)
