@@ -279,34 +279,41 @@ class ObjectLayerActivity : Activity() {
     // neighboring known pixels. It is intentionally conservative and avoids
     // leaving a second copy of the lifted object in the background plate.
     private fun reconstructBackground(original: Bitmap, mask: Bitmap): Bitmap {
-        val w = original.width; val h = original.height
-        val pixels = IntArray(w * h); original.getPixels(pixels, 0, w, 0, 0, w, h)
-        val alpha = IntArray(w * h) { Color.alpha(mask.getPixel(it % w, it / w)) }
-        var known = BooleanArray(w * h) { alpha[it] < 80 }
-        var current = pixels.copyOf()
-        for (pass in 0 until max(w, h)) {
+        val w = original.width; val h = original.height; val size = w * h
+        val pixels = IntArray(size); original.getPixels(pixels, 0, w, 0, 0, w, h)
+        val alpha = IntArray(size) { Color.alpha(mask.getPixel(it % w, it / w)) }
+        val known = BooleanArray(size)
+        val current = pixels.copyOf()
+        // Multi-source flood fill: every unmasked pixel seeds the fill. Each masked
+        // pixel is visited once, avoiding hundreds of full-image passes on phones.
+        val queue = IntArray(size)
+        var head = 0; var tail = 0
+        for (i in 0 until size) if (alpha[i] < 80) {
+            known[i] = true
+            queue[tail++] = i
+        }
+        while (head < tail) {
+            val i = queue[head++]
+            val x = i % w
+            if (x > 0 && !known[i - 1]) { current[i - 1] = current[i]; known[i - 1] = true; queue[tail++] = i - 1 }
+            if (x < w - 1 && !known[i + 1]) { current[i + 1] = current[i]; known[i + 1] = true; queue[tail++] = i + 1 }
+            if (i >= w && !known[i - w]) { current[i - w] = current[i]; known[i - w] = true; queue[tail++] = i - w }
+            if (i < size - w && !known[i + w]) { current[i + w] = current[i]; known[i + w] = true; queue[tail++] = i + w }
+        }
+        // A couple of local smoothing passes soften the flood-fill seams.
+        repeat(2) {
             val next = current.copyOf()
-            val nextKnown = known.copyOf()
-            var changed = false
             for (y in 1 until h - 1) for (x in 1 until w - 1) {
                 val i = y * w + x
-                if (known[i] || alpha[i] < 80) continue
-                var a = 0; var r = 0; var g = 0; var b = 0; var n = 0
-                var c = current[i - 1]
-                if (known[i - 1]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
-                c = current[i + 1]
-                if (known[i + 1]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
-                c = current[i - w]
-                if (known[i - w]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
-                c = current[i + w]
-                if (known[i + w]) { a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++ }
-                if (n > 0) {
-                    next[i] = Color.argb(a / n, r / n, g / n, b / n)
-                    nextKnown[i] = true; changed = true
+                if (alpha[i] < 80) continue
+                var a = 0; var r = 0; var g = 0; var b = 0
+                for (oy in -1..1) for (ox in -1..1) {
+                    val c = current[(y + oy) * w + x + ox]
+                    a += Color.alpha(c); r += Color.red(c); g += Color.green(c); b += Color.blue(c)
                 }
+                next[i] = Color.argb(a / 9, r / 9, g / 9, b / 9)
             }
-            current = next; known = nextKnown
-            if (!changed) break
+            for (i in current.indices) current[i] = next[i]
         }
         for (i in current.indices) if (alpha[i] in 1..180) {
             val blend = (alpha[i] / 255f).coerceIn(0f, 1f)
