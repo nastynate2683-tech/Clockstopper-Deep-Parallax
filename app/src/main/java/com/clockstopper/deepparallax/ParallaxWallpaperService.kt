@@ -15,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.exp
@@ -260,9 +261,17 @@ class ParallaxWallpaperService : WallpaperService() {
                             val parallax = individual * (1.05f + index * 0.08f)
                             val layerDx = dx * parallax
                             val layerDy = dy * parallax
+                            // A restrained perspective scale reinforces the sense that
+                            // nearer layers occupy a slightly different camera plane.
+                            val perspective = (1f + ((abs(layerDx) + abs(layerDy)) /
+                                max(1f, min(w, h))) * 0.22f).coerceIn(1f, 1.02f)
+                            val halfW = dst.width() * perspective * 0.5f
+                            val halfH = dst.height() * perspective * 0.5f
+                            val centerX = (dst.left + dst.right) * 0.5f + layerDx
+                            val centerY = (dst.top + dst.bottom) * 0.5f + layerDy
                             drawPlain(canvas, layer, RectF(
-                                dst.left + layerDx, dst.top + layerDy,
-                                dst.right + layerDx, dst.bottom + layerDy
+                                centerX - halfW, centerY - halfH,
+                                centerX + halfW, centerY + halfH
                             ))
                         }
                     }
